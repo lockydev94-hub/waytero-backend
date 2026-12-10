@@ -303,6 +303,9 @@ class CabBookingOut(BaseModel):
     pickup_location: Optional[str]
     drop_location: Optional[str]
     pickup_datetime: Optional[datetime]
+    # Places the car visits between pickup and drop. A multi-way booking is
+    # only readable if the desk can see them, so they travel with the detail.
+    stops: list = []
     # The amend dialog re-sends these untouched fields so re-pricing the trip
     # does not quietly drop the return leg or the pinned coordinates.
     return_datetime: Optional[datetime] = None
@@ -830,6 +833,7 @@ async def _build_cab_out(cb: CabBooking, db: AsyncSession) -> CabBookingOut:
         pickup_location=cb.pickup_location,
         drop_location=cb.drop_location,
         pickup_datetime=cb.pickup_datetime,
+        stops=cb.stops or [],
         return_datetime=cb.return_datetime,
         pickup_latitude=(
             float(cb.pickup_latitude) if cb.pickup_latitude is not None else None
@@ -2243,9 +2247,20 @@ async def assign_driver(
             f"Vehicle belongs to partner_id={vehicle.partner_id}, assigned partner_id={latest_assign.partner_id}.",
         )
 
-    # Update assignment with driver + vehicle
+    # Update assignment with driver + vehicle. An admin assignment starts the
+    # same 60-second driver offer the partner portal does — without it the
+    # driver's app never learns about the trip and the row would sit on a stale
+    # offer from the partner step.
     latest_assign.driver_id = payload.driver_id
     latest_assign.vehicle_id = payload.vehicle_id
+    offer_now = datetime.now(timezone.utc)
+    latest_assign.offer_status = "PENDING"
+    latest_assign.offered_at = offer_now
+    latest_assign.offer_expires_at = offer_now + timedelta(seconds=60)
+    latest_assign.driver_accepted_at = None
+    latest_assign.driver_declined_at = None
+    latest_assign.driver_decline_reason = None
+    latest_assign.driver_decline_notes = None
     cb.booking_status = "DRIVER_ASSIGNED"
 
     await _log_timeline(
@@ -2255,10 +2270,56 @@ async def assign_driver(
         f"Driver '{driver.full_name}' and vehicle '{vehicle.registration_number}' assigned to cab {cb.booking_number}",
     )
     await db.commit()
+
+    # Partner/customer realtime + inbox, then the driver's own offer push.
+    try:
+        from app.modules.notification.services.booking_notifications import (
+            driver_assignment_offered,
+            notify_booking_updated,
+        )
+
+        await notify_booking_updated(
+            db,
+            service_type="CAB",
+            master_booking_id=cb.master_booking_id,
+            service_id=cb.id,
+            booking_number=cb.booking_number,
+            service_status=cb.booking_status,
+            action="ASSIGN_DRIVER",
+            partner_ids=[latest_assign.partner_id],
+        )
+        await driver_assignment_offered(
+            db,
+            driver_id=driver.id,
+            partner_id=latest_assign.partner_id,
+            master_booking_id=cb.master_booking_id,
+            cab_booking_number=cb.booking_number,
+            pickup_location=cb.pickup_location,
+            drop_location=cb.drop_location,
+            pickup_datetime=(
+                cb.pickup_datetime.isoformat() if cb.pickup_datetime else None
+            ),
+            estimated_distance_km=(
+                float(cb.estimated_distance) if cb.estimated_distance else None
+            ),
+            estimated_amount=(
+                float(cb.estimated_amount) if cb.estimated_amount else None
+            ),
+            expires_at_iso=latest_assign.offer_expires_at.isoformat(),
+        )
+    except Exception:  # pragma: no cover - notification never blocks assignment
+        pass
+
     return {
         "success": True,
-        "message": "Driver assigned successfully",
+        "message": (
+            "Driver and vehicle assigned. The driver has 60 seconds to accept "
+            "in the WayTero Partner Driver app."
+        ),
         "cab_status": "DRIVER_ASSIGNED",
+        "driver_name": driver.full_name,
+        "vehicle_reg": vehicle.registration_number,
+        "offer_expires_at": latest_assign.offer_expires_at.isoformat(),
     }
 
 
@@ -3152,6 +3213,7 @@ async def admin_download_cab_invoice(
         ),
         estimated_amount=float(cb.estimated_amount) if cb.estimated_amount else None,
         final_amount=float(cb.final_amount or 0),
+        night_charge=float(cb.night_charge_amount or 0),
         coupon_discount=coupon_discount,
         advance_paid=advance_paid,
         payment_mode=cb.payment_mode,
