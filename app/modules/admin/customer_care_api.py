@@ -1269,11 +1269,119 @@ async def cab_booking_meta(
         {"code": code, "enabled": code in enabled_types} for code in CAB_TRIP_TYPES
     ]
 
+    # What the desk can actually put on the road for this city. Quoting a SUV
+    # the branch has no partner for is how a call ends in "we'll call you
+    # back", so the count and the cars themselves travel with the price.
+    fleet = await _cab_fleet_supply(db, effective_city_id)
+
     return {
         "vehicle_categories": cats,
         "pricing": pricing,
         "cities": cities,
         "trip_types": trip_types,
+        "fleet": fleet,
+    }
+
+
+async def _cab_fleet_supply(db: AsyncSession, city_id: Optional[int]) -> dict:
+    """Cabs and partners behind each vehicle category in a city.
+
+    `ready` is the supply the desk may assign right now (vehicle ACTIVE).
+    Vehicles mid-trip, in maintenance or awaiting approval are counted
+    separately rather than folded in, because "we have four SUVs" is a
+    misleading answer when three of them are on the road.
+
+    A branch without a city scope asks for the whole platform, so no city
+    filter is applied then.
+    """
+    where = ["v.deleted_at IS NULL"]
+    params: dict = {}
+    if city_id:
+        where.append("v.city_id = :city_id")
+        params["city_id"] = city_id
+    where_sql = " AND ".join(where)
+
+    by_cat_r = await db.execute(
+        text(
+            f"""
+        SELECT v.vehicle_category_id,
+               COUNT(*) FILTER (WHERE v.status = 'ACTIVE')    AS ready,
+               COUNT(*) FILTER (WHERE v.status = 'ON_TRIP')   AS on_trip,
+               COUNT(*) FILTER (WHERE v.status = 'MAINTENANCE') AS maintenance,
+               COUNT(*)                                       AS total,
+               COUNT(DISTINCT v.partner_id) FILTER (WHERE v.status = 'ACTIVE') AS partners
+        FROM vehicles v
+        WHERE {where_sql}
+        GROUP BY v.vehicle_category_id
+    """
+        ),
+        params,
+    )
+
+    by_category: dict = {}
+    for row in by_cat_r.mappings().all():
+        by_category[str(row["vehicle_category_id"])] = {
+            "vehicle_category_id": row["vehicle_category_id"],
+            "ready": int(row["ready"] or 0),
+            "on_trip": int(row["on_trip"] or 0),
+            "maintenance": int(row["maintenance"] or 0),
+            "total": int(row["total"] or 0),
+            "partners": int(row["partners"] or 0),
+        }
+
+    veh_r = await db.execute(
+        text(
+            f"""
+        SELECT v.id, v.registration_number, v.vehicle_brand, v.vehicle_model,
+               v.fuel_type, v.seating_capacity, v.status,
+               v.vehicle_category_id,
+               vc.category_name,
+               v.city_id, c.name AS city_name,
+               v.partner_id, p.business_name AS partner_name, p.mobile AS partner_mobile,
+               COALESCE(va.availability_status, 'UNKNOWN') AS availability_status,
+               cm.name AS cab_model_name,
+               cm.seating_capacity AS model_seating_capacity
+        FROM vehicles v
+        LEFT JOIN vehicle_categories vc ON vc.id = v.vehicle_category_id
+        LEFT JOIN cities c             ON c.id  = v.city_id
+        LEFT JOIN partners p           ON p.id  = v.partner_id
+        LEFT JOIN vehicle_availability va ON va.vehicle_id = v.id
+        LEFT JOIN cab_models cm        ON cm.id  = v.cab_model_id
+        WHERE {where_sql}
+        ORDER BY vc.display_order NULLS LAST, vc.category_name, v.registration_number
+        LIMIT 500
+    """
+        ),
+        params,
+    )
+
+    vehicles = []
+    for row in veh_r.mappings().all():
+        item = dict(row)
+        # A partner often fills only the registration number, so the master
+        # car's seat count fills the gap instead of the desk showing an empty
+        # chip.
+        item["seating_capacity"] = (
+            item["seating_capacity"] or item["model_seating_capacity"]
+        )
+        item.pop("model_seating_capacity", None)
+        vehicles.append(item)
+
+    ready = sum(c["ready"] for c in by_category.values())
+    return {
+        "city_id": city_id,
+        "ready": ready,
+        "on_trip": sum(c["on_trip"] for c in by_category.values()),
+        "total": sum(c["total"] for c in by_category.values()),
+        "partner_count": len(
+            {
+                v["partner_id"]
+                for v in vehicles
+                if v["status"] == "ACTIVE" and v["partner_id"]
+            }
+        ),
+        "by_category": by_category,
+        "vehicles": vehicles,
     }
 
 
@@ -1480,6 +1588,7 @@ def _cab_confirmation_context(
             (f"Extra hours ({q.extra_hours:g}h)", q.extra_hour_charge),
             (f"Extra km ({q.extra_km:g}km)", q.extra_km_charge),
             ("Driver allowance", q.driver_allowance),
+            ("Night pickup", q.night_charge),
             ("Midnight return", q.midnight_charge),
         ]
     else:
