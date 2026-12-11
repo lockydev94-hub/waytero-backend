@@ -24,7 +24,7 @@
 # ============================================================
 
 import json
-from typing import List, Optional
+from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -38,6 +38,7 @@ from app.modules.admin.services import (
     ServiceTypeService,
 )
 from app.modules.admin.schemas import PublicHomepageOut
+from app.modules.admin.services.availability import public_service_visibility
 
 
 router = APIRouter()
@@ -385,11 +386,87 @@ async def get_public_homepage_band_counts(
     # the "published only" rule lives in one place.
     blog_total = await BlogService.count_posts(db, published_only=True)
 
+    # A switched-off vertical has no public band and no public count. Reporting
+    # its rows here is how "3 hotels bookable" survived on pages that had
+    # already hidden the hotel band.
+    visible = await public_service_visibility(db)
+
+    def _count(value: Any, service: str) -> int:
+        return int(value or 0) if visible.get(service) else 0
+
     return {
-        "FEATURED_HOTELS": int(row["featured_hotels"] or 0),
-        "POPULAR_DESTINATIONS": int(row["popular_destinations"] or 0),
-        "POPULAR_ROUTES": int(row["popular_routes"] or 0),
-        "POPULAR_CITIES": int(row["popular_cities"] or 0),
-        "TOUR_PACKAGES": int(row["tour_packages"] or 0),
+        "FEATURED_HOTELS": _count(row["featured_hotels"], "HOTEL"),
+        "POPULAR_DESTINATIONS": _count(row["popular_destinations"], "TOUR"),
+        "POPULAR_ROUTES": _count(row["popular_routes"], "CAB"),
+        "POPULAR_CITIES": _count(row["popular_cities"], "CAB"),
+        "TOUR_PACKAGES": _count(row["tour_packages"], "TOUR"),
         "BLOG": int(blog_total or 0),
     }
+
+
+class PublicTaxConfigOut(BaseModel):
+    """The platform's live tax switch, as the website is allowed to see it.
+
+    Settings → Platform → Tax/GST writes GST_ENABLED and GST_RATE. Every
+    customer-facing "GST added at checkout" line must follow this, otherwise
+    the site promises a tax the platform is not charging (or hides one it is).
+    Hotel tax is slab-based, so only the slab list is exposed — the quote
+    itself already shows the slab that applied.
+    """
+
+    gst_enabled: bool
+    gst_rate_pct: float
+    hotel_gst_slabs: List[float] = []
+
+
+@router.get(
+    "/tax-config",
+    response_model=PublicTaxConfigOut,
+    tags=["Public Homepage"],
+    summary="Live platform GST switch and rate (no auth)",
+    description=(
+        "Mirrors the GST_ENABLED / GST_RATE platform settings used by the fare "
+        "engine and invoice PDFs, so customer-web can word tax lines honestly. "
+        "No authentication required."
+    ),
+)
+async def get_public_tax_config(
+    db: AsyncSession = Depends(get_db),
+) -> PublicTaxConfigOut:
+    rows = (
+        (
+            await db.execute(
+                text(
+                    "SELECT config_key, config_value FROM system_configurations "
+                    "WHERE config_key IN ('GST_ENABLED', 'GST_RATE')"
+                )
+            )
+        )
+        .mappings()
+        .all()
+    )
+    values = {r["config_key"]: (r["config_value"] or "").strip() for r in rows}
+    enabled = values.get("GST_ENABLED", "false").lower() == "true"
+    try:
+        rate = float(values.get("GST_RATE") or 0)
+    except ValueError:
+        rate = 0.0
+
+    slab_rows = (
+        (
+            await db.execute(
+                text(
+                    "SELECT DISTINCT gst_percent FROM hotel_gst_slabs "
+                    "WHERE is_active = TRUE ORDER BY gst_percent"
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    return PublicTaxConfigOut(
+        gst_enabled=enabled,
+        gst_rate_pct=rate,
+        hotel_gst_slabs=[float(s) for s in slab_rows],
+    )
