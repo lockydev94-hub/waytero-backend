@@ -23,7 +23,7 @@
 # calculator.
 # ============================================================
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Optional
@@ -36,6 +36,7 @@ from app.modules.admin.services import DefaultPricingService
 from app.modules.booking.services.distance import TripDistance, resolve_trip_distance
 from app.modules.booking.services.fare import (
     calculate_fare_breakdown,
+    is_return_journey,
     trip_days_from,
 )
 
@@ -95,6 +96,7 @@ async def quote_cab_trip(
     waiting_minutes: Optional[int] = None,
     fallback_distance_km: Optional[Decimal] = None,
     stops: Optional[list[str]] = None,
+    return_to_pickup: bool = False,
 ) -> TripQuote:
     """Price a cab trip from the server's own measurement of it.
 
@@ -115,11 +117,21 @@ async def quote_cab_trip(
     corridor is only used for a two-point trip, because a corridor row describes
     the direct journey, not the detour.
 
+    `return_to_pickup` marks a local round trip or a Cab Rent driven back: the
+    measured route is driven twice, so the priced kilometres are doubled.
+
     Raises ValidationException when the trip cannot be measured *and* no fallback
     was offered, or when no rule sheet covers the combination — both of which the
     caller must fix rather than price around.
     """
     route_stops = [s for s in (stops or []) if (s or "").strip()]
+    if return_to_pickup and not (drop_location or "").strip() and route_stops:
+        # A local round trip has no final drop — the last stop is the furthest
+        # point, and the drive home is the doubled leg. Measuring "back to"
+        # nowhere would otherwise leave the trip unmeasurable.
+        drop_location = route_stops[-1]
+        route_stops = route_stops[:-1]
+    measured_here = True
     try:
         if route_stops:
             distance = await _measure_with_stops(
@@ -140,11 +152,21 @@ async def quote_cab_trip(
     except ValidationException:
         if fallback_distance_km is None or fallback_distance_km <= 0:
             raise
+        # A caller-supplied figure is the whole journey as the form measured it
+        # (trip-check already doubles a return), so it is not doubled again.
+        measured_here = False
         distance = TripDistance(
             km=Decimal(str(fallback_distance_km)),
             source="CLIENT_STATED",
             pricing_city_id=origin_city_id,
         )
+
+    if measured_here and is_return_journey(trip_type, return_to_pickup) and distance.km > 0:
+        # The car drives the measured route both ways; pricing one leg would
+        # sell a return journey at half its kilometres. This is the same rule
+        # trip_guard uses, so the quote a customer sees and the row they pay
+        # for are measured the same way.
+        distance = replace(distance, km=(distance.km * 2).quantize(Decimal("0.1")))
 
     pricing_city = distance.pricing_city_id or origin_city_id
     # The platform-local calendar day the trip happens on — that is the day a fare

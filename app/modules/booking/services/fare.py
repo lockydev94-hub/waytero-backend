@@ -65,6 +65,18 @@ TWO_PLACES = Decimal("0.01")
 # least that many km). Mirrors migration 0049.
 _BILLABLE_MIN_TRIP_TYPES = frozenset({"OUTSTATION", "ONE_WAY", "ROUND_TRIP"})
 
+
+def is_return_journey(trip_type: Optional[str], return_to_pickup: bool = False) -> bool:
+    """Does the car drive this route back to where it started?
+
+    Two shapes qualify: the ROUND_TRIP product, and any type the caller marked
+    ``return_to_pickup`` (a local round trip, a Cab Rent driven home). Both
+    drive the measured route twice, so the kilometres — and the fare priced on
+    them — have to cover the return leg. Kept here so the trip guard and the
+    quote cannot disagree about which journeys double.
+    """
+    return bool(return_to_pickup) or (trip_type or "").upper() == "ROUND_TRIP"
+
 # Recognised driver_allowance_type values. Anything else falls back to
 # PER_TRIP for backcompat with rules that predate migration 0049.
 _VALID_DA_TYPES = frozenset({"PER_TRIP", "PER_DAY", "PER_KM", "NONE"})

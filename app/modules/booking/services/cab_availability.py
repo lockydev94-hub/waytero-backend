@@ -34,7 +34,9 @@ CAB_TRIP_LABELS = {
     "OUTSTATION": "Outstation",
     "ONE_WAY": "One Way",
     "ROUND_TRIP": "Round Trip",
-    "DAILY": "Cab Rent",
+    # Chauffeur-driven daily package. Self-drive car rental is a separate
+    # product (migration 0113) with its own tables and workflow.
+    "DAILY": "Cab Rent (With Driver)",
 }
 
 # A missing row falls back to the product default rather than to "enabled".

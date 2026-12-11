@@ -34,6 +34,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.timezone import get_platform_tz_sync
+from app.modules.booking.services.fare import is_return_journey
 
 # ── Average door-to-door speeds used for the ETA ─────────────────────────────
 # These are the speeds the results page already assumes when it converts a
@@ -430,6 +431,7 @@ async def check_trip(
     return_datetime: Optional[datetime] = None,
     fallback_distance_km: Optional[float] = None,
     allow_drop_for_duration: bool = False,
+    return_to_pickup: bool = False,
 ) -> TripCheck:
     """Decide whether the chosen trip type agrees with the places.
 
@@ -437,6 +439,11 @@ async def check_trip(
     ``warnings`` are things the customer should know before paying. ``hints``
     are statements about the estimated duration (late arrival, extra rental
     hours) — never reasons to refuse the booking.
+
+    ``return_to_pickup`` marks a journey that comes back to where it started:
+    a local round trip, or a Cab Rent the customer wants driven back. Those
+    drive the measured route twice, so the distance — and therefore the fare —
+    has to cover the return leg rather than half the journey.
     """
     code = (trip_type or "").strip().upper()
     cities = await _load_cities(db)
@@ -480,11 +487,20 @@ async def check_trip(
                 f"Stop {_join_names(outside)} is outside {p_city}, so this cannot "
                 f"be a {label}. Book it as an outstation trip."
             )
-        if not resolved_drop:
+        if return_to_pickup:
+            if not resolved_drop and not resolved_stops:
+                check.warnings.append(
+                    f"A {label} round trip needs a destination or a stop before "
+                    "it can be measured."
+                )
+            check.hints.append(
+                "Return journey — the distance covers driving back to the pickup."
+            )
+        elif not resolved_drop:
             check.warnings.append(
                 f"A {label} needs a drop location before it can be measured."
             )
-        elif not d_city:
+        if resolved_drop and not d_city:
             check.warnings.append(
                 f"We could not place “{resolved_drop.name}” in a city, so the "
                 "distance and fare stay an estimate."
@@ -551,6 +567,15 @@ async def check_trip(
             a, b = _naive_pair(pickup_datetime, return_datetime)
             if b <= a:
                 check.errors.append("The rental must end after it starts.")
+        if return_to_pickup:
+            if not resolved_stops:
+                check.hints.append(
+                    "No stops added — add the places the car will visit so the "
+                    "kilometres (and any extra-km charge) are measured."
+                )
+            check.hints.append(
+                "Round trip — the distance includes the drive back to the pickup."
+            )
 
     else:
         check.errors.append(
@@ -570,9 +595,9 @@ async def check_trip(
         # the chain, and the booking will be priced on exactly that chain, so
         # the page and the fare must not disagree about the kilometres.
         measured = await _measure_named_route(db, route_points)
-    if code == "ROUND_TRIP" and measured is not None:
+    if measured is not None and is_return_journey(code, return_to_pickup):
         # A round trip drives the route twice; quoting one leg is how a
-        # day-long hire ends up priced like a one-way.
+        # day-long hire — or a local return trip — ends up priced like a one-way.
         measured = round(measured * 2, 1)
     if measured is not None and measured >= 1:
         check.distance_km = measured
