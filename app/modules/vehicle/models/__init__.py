@@ -65,6 +65,52 @@ class VehicleCategory(Base):
         return f"<VehicleCategory {self.category_name}>"
 
 
+class CabModel(Base):
+    """Master car listed on the website (migration 0112).
+
+    Prices stay on ``cab_rental_rates``; this row only names the car and
+    carries its media/SEO. ``Vehicle`` links physical partner cars to it.
+    """
+
+    __tablename__ = "cab_models"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    vehicle_category_id = Column(
+        BigInteger,
+        ForeignKey("vehicle_categories.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    vehicle_class = Column(String(40), nullable=False)
+    name = Column(String(120), nullable=False)
+    slug = Column(String(160), unique=True, nullable=False)
+    seating_capacity = Column(Integer, nullable=True)
+    luggage_capacity = Column(Integer, nullable=True)
+    description = Column(Text, nullable=True)
+    image_url = Column(sa.Text, nullable=True)
+    icon_url = Column(sa.Text, nullable=True)
+    features = Column(sa.JSON, nullable=False, default=list)
+    seo_title = Column(String(120), nullable=True)
+    seo_description = Column(String(320), nullable=True)
+    seo_keywords = Column(String(500), nullable=True)
+    display_order = Column(Integer, nullable=False, default=0)
+    is_featured = Column(Boolean, nullable=False, default=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    def __repr__(self):
+        return f"<CabModel {self.name}>"
+
+
 class Vehicle(Base):
     """
     Partner vehicle entity.
@@ -79,6 +125,11 @@ class Vehicle(Base):
     partner_id = Column(BigInteger, ForeignKey("partners.id"), nullable=False)
     vehicle_category_id = Column(
         BigInteger, ForeignKey("vehicle_categories.id"), nullable=False
+    )
+    # The master car this physical vehicle is (migration 0112). Nullable so an
+    # existing vehicle stays valid until the partner links it.
+    cab_model_id = Column(
+        BigInteger, ForeignKey("cab_models.id", ondelete="SET NULL"), nullable=True
     )
     vehicle_code = Column(String(50), unique=True, nullable=True)
     registration_number = Column(String(50), unique=True, nullable=False)
@@ -137,6 +188,7 @@ class Vehicle(Base):
         Index("idx_vehicle_city", "city_id"),
         Index("idx_vehicle_status", "status"),
         Index("idx_vehicle_category", "vehicle_category_id"),
+        Index("idx_vehicles_cab_model", "cab_model_id"),
     )
 
     def __repr__(self):

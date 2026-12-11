@@ -86,6 +86,9 @@ class VehicleRegister(BaseModel):
         ..., max_length=50, description="Vehicle number plate"
     )
     vehicle_category_id: int
+    # Master car from Admin → Cab Models. Optional for older clients, but when
+    # present it must belong to vehicle_category_id.
+    cab_model_id: Optional[int] = None
     vehicle_brand: Optional[str] = Field(None, max_length=100)
     vehicle_model: Optional[str] = Field(None, max_length=100)
     manufacturing_year: Optional[int] = Field(None, ge=1990, le=2030)
@@ -97,6 +100,7 @@ class VehicleRegister(BaseModel):
 
 
 class VehicleUpdate(BaseModel):
+    cab_model_id: Optional[int] = None
     vehicle_brand: Optional[str] = Field(None, max_length=100)
     vehicle_model: Optional[str] = Field(None, max_length=100)
     fuel_type: Optional[str] = Field(
@@ -156,6 +160,7 @@ class VehicleResponse(BaseModel):
     vehicle_code: Optional[str]
     registration_number: str
     vehicle_category_id: int
+    cab_model_id: Optional[int] = None
     vehicle_brand: Optional[str]
     vehicle_model: Optional[str]
     manufacturing_year: Optional[int]
@@ -177,6 +182,7 @@ class VehicleListResponse(BaseModel):
     vehicle_code: Optional[str]
     registration_number: str
     vehicle_category_id: int
+    cab_model_id: Optional[int] = None
     vehicle_brand: Optional[str]
     vehicle_model: Optional[str]
     manufacturing_year: Optional[int]

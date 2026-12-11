@@ -3375,6 +3375,7 @@ class _VehicleRegisterAdmin(_VBM):
 
     partner_id: int
     vehicle_category_id: int
+    cab_model_id: _VOpt[int] = None
     registration_number: str = _VField(..., max_length=50)
     vehicle_brand: _VOpt[str] = _VField(None, max_length=100)
     vehicle_model: _VOpt[str] = _VField(None, max_length=100)
@@ -3599,6 +3600,30 @@ async def admin_register_vehicle(
     if not cat:
         raise HTTPException(status_code=404, detail="Vehicle category not found")
 
+    if payload.cab_model_id is not None:
+        model_row = (
+            (
+                await db.execute(
+                    text(
+                        "SELECT vehicle_category_id, is_active FROM cab_models "
+                        "WHERE id = :id"
+                    ),
+                    {"id": payload.cab_model_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not model_row or not model_row["is_active"]:
+            raise HTTPException(status_code=404, detail="Cab model not found")
+        if int(model_row["vehicle_category_id"]) != int(
+            payload.vehicle_category_id
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="The selected cab model belongs to a different vehicle category",
+            )
+
     import random as _rnd
     import uuid as _uuid2
 
@@ -3608,6 +3633,7 @@ async def admin_register_vehicle(
         uuid=_uuid2.uuid4(),
         partner_id=payload.partner_id,
         vehicle_category_id=payload.vehicle_category_id,
+        cab_model_id=payload.cab_model_id,
         vehicle_code=code,
         registration_number=payload.registration_number.upper(),
         vehicle_brand=payload.vehicle_brand,

@@ -77,6 +77,38 @@ class VehicleService:
         cats = await self.cat_repo.list_active()
         return [VehicleCategoryResponse.model_validate(c) for c in cats]
 
+    # ---- Master Cab Model link ----
+
+    async def _assert_cab_model(self, cab_model_id: int, category_id: int) -> None:
+        """The selected master car must exist, be active, and belong to the
+        same fleet category as the vehicle. Without this a partner could attach
+        a Swift Dzire to an MUV and skew platform availability per model."""
+        from sqlalchemy import text
+
+        row = (
+            (
+                await self.repo.db.execute(
+                    text(
+                        """
+                        SELECT vehicle_category_id, is_active
+                          FROM cab_models
+                         WHERE id = :id
+                        """
+                    ),
+                    {"id": cab_model_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not row or not row["is_active"]:
+            raise ResourceNotFoundException("CabModel", cab_model_id)
+        if int(row["vehicle_category_id"]) != int(category_id):
+            raise BusinessException(
+                message="The selected cab model belongs to a different vehicle category.",
+                code="CAB_MODEL_CATEGORY_MISMATCH",
+            )
+
     # ---- Register Vehicle ----
 
     async def register_vehicle(
@@ -97,6 +129,9 @@ class VehicleService:
         if not cat:
             raise ResourceNotFoundException("VehicleCategory", data.vehicle_category_id)
 
+        if data.cab_model_id is not None:
+            await self._assert_cab_model(data.cab_model_id, data.vehicle_category_id)
+
         code = _generate_vehicle_code()
         while await self.repo.get_by_code(code):
             code = _generate_vehicle_code()
@@ -105,6 +140,7 @@ class VehicleService:
             uuid=uuid.uuid4(),
             partner_id=partner_id,
             vehicle_category_id=data.vehicle_category_id,
+            cab_model_id=data.cab_model_id,
             vehicle_code=code,
             registration_number=data.registration_number.upper(),
             vehicle_brand=data.vehicle_brand,
@@ -192,7 +228,12 @@ class VehicleService:
         if vehicle.partner_id != partner_id:
             raise PermissionDeniedException("You do not own this vehicle.")
 
-        for field, value in data.model_dump(exclude_unset=True).items():
+        updates = data.model_dump(exclude_unset=True)
+        if "cab_model_id" in updates and updates["cab_model_id"] is not None:
+            await self._assert_cab_model(
+                int(updates["cab_model_id"]), vehicle.vehicle_category_id
+            )
+        for field, value in updates.items():
             setattr(vehicle, field, value)
         vehicle.updated_at = datetime.now(timezone.utc)
 
