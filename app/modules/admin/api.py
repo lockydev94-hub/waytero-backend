@@ -9,6 +9,7 @@
 # All routes are async — uses AsyncSession (project standard)
 # ============================================================
 
+import asyncio
 import base64
 import hashlib
 import time
@@ -75,6 +76,7 @@ from app.modules.admin.services import (
     DefaultPricingService,
 )
 from app.modules.admin.services.places import PlaceService
+from app.modules.admin.services.media_optimization import optimize_image
 from app.core.dependencies import require_permission
 
 from app.modules.admin.schemas import (
@@ -1015,10 +1017,11 @@ async def get_effective_pricing_rule(
 #
 #  Upload spec per asset_type:
 #    logo     → crop=fill  w=400  h=120  folder=waytero/platform
-#    favicon  → crop=fill  w=96   h=96   folder=waytero/platform
+#    favicon  → crop=fill  w=192  h=192  folder=waytero/platform
 #               (Google only shows a site icon in search results when it is
-#                square and at least 48×48 — a multiple of 48. 96 covers the
-#                browser tab, the Android home screen and the SERP favicon.)
+#                square and at least 48×48 — a multiple of 48. 192 covers the
+#                browser tab, the Android home screen and the SERP favicon,
+#                and still looks sharp on 2× displays.)
 #    og_image → crop=fill  w=1200 h=630  folder=waytero/platform
 #    general  → no forced dimensions   folder=waytero/platform
 #
@@ -1031,7 +1034,7 @@ async def get_effective_pricing_rule(
 
 ASSET_SPECS: dict[str, dict] = {
     "logo": {"width": 400, "height": 120, "crop": "fill"},
-    "favicon": {"width": 96, "height": 96, "crop": "fill"},
+    "favicon": {"width": 192, "height": 192, "crop": "fill"},
     "og_image": {"width": 1200, "height": 630, "crop": "fill"},
     "general": {},
 }
@@ -1169,9 +1172,6 @@ async def upload_platform_media(
 
     # 3. Read file bytes
     content = await file.read()
-    too_big = _media_size_problem(asset_type, len(content))
-    if too_big:
-        raise HTTPException(status_code=413, detail=too_big)
 
     # 4. Determine resource_type (raw for PDF/documents, image for everything else)
     ct = (file.content_type or "").lower()
@@ -1179,11 +1179,37 @@ async def upload_platform_media(
     is_raw = ct == "application/pdf" or filename_lower.endswith(".pdf")
     resource_type = "raw" if is_raw else "image"
 
+    # 4a. Fit raster uploads to the slot instead of rejecting them: admins
+    # send 2 MB screenshots and phone photos, and a 1 MB icon slot should
+    # downscale/convert them, not fail. The cap is then applied to the
+    # optimised bytes.
+    original_bytes = len(content)
+    optimized = None
+    if not is_raw:
+        # Pillow is CPU-bound: keep it off the event loop so a large photo
+        # does not stall every other request while it is re-encoded.
+        optimized = await asyncio.to_thread(
+            optimize_image,
+            content,
+            filename=file.filename or "upload",
+            content_type=ct,
+            max_bytes=UPLOAD_LIMITS.get(asset_type, UPLOAD_LIMITS["general"]),
+            asset_type=asset_type,
+        )
+        if optimized and optimized.changed:
+            content = optimized.data
+            ct = optimized.content_type
+            file.filename = optimized.filename
+
+    too_big = _media_size_problem(asset_type, len(content))
+    if too_big:
+        raise HTTPException(status_code=413, detail=too_big)
+
     # 4b. POST to Cloudinary upload API
     upload_url = f"https://api.cloudinary.com/v1_1/{cloud_name}/{resource_type}/upload"
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(
                 upload_url,
                 data=upload_params,
@@ -1191,7 +1217,7 @@ async def upload_platform_media(
                     "file": (
                         file.filename or "upload",
                         content,
-                        file.content_type or "image/png",
+                        ct or "image/png",
                     )
                 },
             )
@@ -1215,6 +1241,10 @@ async def upload_platform_media(
         "format": data.get("format"),
         "asset_type": asset_type,
         "resource_type": resource_type,
+        # Lets the admin UI say "converted 2 MB PNG → 190 KB WebP".
+        "original_bytes": original_bytes,
+        "optimized": bool(optimized and optimized.changed),
+        "optimized_bytes": len(content) if optimized and optimized.changed else None,
     }
 
 
