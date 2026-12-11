@@ -120,7 +120,7 @@ async def _total_hotel_advance(db: AsyncSession, reservation_id: int) -> Decimal
             text(
                 """
                 SELECT COALESCE(SUM(amount - COALESCE(refunded_amount, 0)), 0)
-                FROM hotel_advance_payments WHERE reservation_id = :id AND status = 'ACTIVE'
+                FROM hotel_advance_payments WHERE hotel_reservation_id = :id AND status = 'ACTIVE'
                 """
             ),
             {"id": reservation_id},
