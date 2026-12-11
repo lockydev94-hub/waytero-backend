@@ -37,7 +37,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
-
 # ════════════════════════════════════════════════════════════════
 # Result type
 # ════════════════════════════════════════════════════════════════
@@ -333,8 +332,16 @@ async def quote_hotel_cancellation(
         raise ValueError(f"hotel_reservation {hotel_reservation_id} not found")
 
     check_in = row["check_in_date"]
-    if check_in is not None and check_in.tzinfo is None:
-        check_in = check_in.replace(tzinfo=timezone.utc)
+    if check_in is not None:
+        # hotel_reservations.check_in_date is a DATE, so the driver returns a
+        # plain date here. Treat check-in as starting at midnight UTC.
+        if isinstance(check_in, datetime):
+            if check_in.tzinfo is None:
+                check_in = check_in.replace(tzinfo=timezone.utc)
+        else:
+            check_in = datetime(
+                check_in.year, check_in.month, check_in.day, tzinfo=timezone.utc
+            )
     hours_to_checkin = _diff_hours(now, check_in) if check_in else None
 
     free_h = row["cancellation_free_hours"] or 72
@@ -718,7 +725,7 @@ async def _total_advance_for_hotel(
                 """
                 SELECT COALESCE(SUM(amount - COALESCE(refunded_amount, 0)), 0) AS net
                 FROM hotel_advance_payments
-                WHERE reservation_id = :id AND status = 'ACTIVE'
+                WHERE hotel_reservation_id = :id AND status = 'ACTIVE'
                 """
             ),
             {"id": hotel_reservation_id},
@@ -1123,7 +1130,9 @@ async def apply_cab_cancellation(
     # invoice stays clean (the migration 0086 check forbids a void timestamp
     # without a reason and vice versa). The invoice_number itself is kept — a
     # voided tax document still has to be nameable in the audit trail.
-    void_reason = f"Booking cancelled ({cancelled_source}): {cancellation_reason}".strip()
+    void_reason = (
+        f"Booking cancelled ({cancelled_source}): {cancellation_reason}".strip()
+    )
     await db.execute(
         text(
             """
@@ -1431,7 +1440,7 @@ async def apply_hotel_cancellation(
                                             WHEN amount - COALESCE(refunded_amount,0) <= :amt THEN 'REFUNDED'
                                             ELSE status
                                           END
-                 WHERE reservation_id = :id AND status = 'ACTIVE'
+                 WHERE hotel_reservation_id = :id AND status = 'ACTIVE'
                 """
             ),
             {"id": hotel_reservation_id, "amt": quote.refund_amount},

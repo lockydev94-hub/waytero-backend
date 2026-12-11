@@ -1019,7 +1019,7 @@ async def preview_my_hotel_cancellation(
             text(
                 """
                 SELECT COALESCE(SUM(amount - COALESCE(refunded_amount, 0)), 0)
-                FROM hotel_advance_payments WHERE reservation_id = :id AND status = 'ACTIVE'
+                FROM hotel_advance_payments WHERE hotel_reservation_id = :id AND status = 'ACTIVE'
                 """
             ),
             {"id": hr[0]},
@@ -1777,6 +1777,7 @@ async def customer_cab_download_invoice(
         ),
         estimated_amount=float(x.estimated_amount) if x.estimated_amount else None,
         final_amount=float(x.final_amount or 0),
+        night_charge=float(x.night_charge_amount or 0),
         coupon_discount=coupon_discount,
         advance_paid=advance_paid,
         payment_mode=x.payment_mode,

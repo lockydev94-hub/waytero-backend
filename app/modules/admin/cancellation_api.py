@@ -461,7 +461,7 @@ async def preview_hotel_cancellation(
                 """
                 SELECT COALESCE(SUM(amount - COALESCE(refunded_amount, 0)), 0)
                 FROM hotel_advance_payments
-                WHERE reservation_id = :id AND status = 'ACTIVE'
+                WHERE hotel_reservation_id = :id AND status = 'ACTIVE'
                 """
             ),
             {"id": reservation_id},
