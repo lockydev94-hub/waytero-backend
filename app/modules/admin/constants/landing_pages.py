@@ -28,10 +28,15 @@ CITY_TOURS = "CITY_TOURS"
 STATE_HOTELS = "STATE_HOTELS"
 STATE_TOURS = "STATE_TOURS"
 PLACE_CABS = "PLACE_CABS"
+# Same CAB vertical as CITY_CABS, different search intent: a visitor typing
+# "car rental in Bhubaneswar" wants a chauffeur-driven car by the hour/day,
+# not a point-to-point taxi. The page quotes the same rate card.
+CITY_CAR_RENTAL = "CITY_CAR_RENTAL"
 
 PAGE_TYPES: tuple[str, ...] = (
     CITY_HUB,
     CITY_CABS,
+    CITY_CAR_RENTAL,
     CITY_HOTELS,
     CITY_TOURS,
     STATE_HOTELS,
@@ -40,7 +45,7 @@ PAGE_TYPES: tuple[str, ...] = (
 )
 
 CITY_PAGE_TYPES: frozenset[str] = frozenset(
-    {CITY_HUB, CITY_CABS, CITY_HOTELS, CITY_TOURS}
+    {CITY_HUB, CITY_CABS, CITY_CAR_RENTAL, CITY_HOTELS, CITY_TOURS}
 )
 STATE_PAGE_TYPES: frozenset[str] = frozenset({STATE_HOTELS, STATE_TOURS})
 PLACE_PAGE_TYPES: frozenset[str] = frozenset({PLACE_CABS})
@@ -49,6 +54,7 @@ PLACE_PAGE_TYPES: frozenset[str] = frozenset({PLACE_CABS})
 PAGE_TYPE_SERVICE: Dict[str, Optional[str]] = {
     CITY_HUB: None,
     CITY_CABS: "CAB",
+    CITY_CAR_RENTAL: "CAB",
     CITY_HOTELS: "HOTEL",
     CITY_TOURS: "TOUR",
     STATE_HOTELS: "HOTEL",
@@ -62,6 +68,7 @@ PAGE_TYPE_SERVICE: Dict[str, Optional[str]] = {
 PAGE_TYPE_PREFIX: Dict[str, str] = {
     CITY_HUB: "",
     CITY_CABS: "cab-booking-in-",
+    CITY_CAR_RENTAL: "car-rental-in-",
     CITY_HOTELS: "hotel-booking-in-",
     CITY_TOURS: "tour-packages-in-",
     STATE_HOTELS: "hotel-booking-in-",
@@ -192,8 +199,8 @@ BLOCK_TYPES: frozenset[str] = frozenset(
 # Vertical blocks need live data from the API bundle, not authored content —
 # they are only legal on the page types that actually carry that data.
 DATA_BLOCK_PAGE_TYPES: Dict[str, frozenset[str]] = {
-    "fare_matrix": frozenset({CITY_CABS, PLACE_CABS}),
-    "vehicle_grid": frozenset({CITY_CABS, PLACE_CABS}),
+    "fare_matrix": frozenset({CITY_CABS, CITY_CAR_RENTAL, PLACE_CABS}),
+    "vehicle_grid": frozenset({CITY_CABS, CITY_CAR_RENTAL, PLACE_CABS}),
     "hotel_grid": frozenset({CITY_HOTELS, STATE_HOTELS, CITY_HUB, PLACE_CABS}),
     "tour_grid": frozenset({CITY_TOURS, STATE_TOURS, CITY_HUB, PLACE_CABS}),
 }
@@ -329,6 +336,12 @@ def default_blocks(page_type: str) -> List[Dict[str, Any]]:
             {"type": "vehicle_grid", "title": "Choose your vehicle"},
             {"type": "steps", "title": "How booking a cab works"},
         ]
+    elif page_type == CITY_CAR_RENTAL:
+        blocks += [
+            {"type": "fare_matrix", "title": "Car rental packages in this city"},
+            {"type": "vehicle_grid", "title": "Choose your car"},
+            {"type": "steps", "title": "How car rental works"},
+        ]
     elif page_type == PLACE_CABS:
         blocks += [
             {"type": "fare_matrix", "title": "Fares to and from this place"},
@@ -378,6 +391,7 @@ CURATED_IMAGES: Dict[str, Dict[str, Dict[str, str]]] = {
     "default": {
         CITY_HUB: {},
         CITY_CABS: {},
+        CITY_CAR_RENTAL: {},
         CITY_HOTELS: {},
         CITY_TOURS: {},
         STATE_HOTELS: {},

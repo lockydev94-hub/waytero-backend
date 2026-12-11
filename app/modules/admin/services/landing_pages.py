@@ -15,6 +15,7 @@
 # ============================================================
 
 import json
+import re
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,6 +44,10 @@ from app.modules.admin.constants.landing_pages import (
     is_reserved_slug,
 )
 from app.modules.admin.models import CmsAuditVersion, LandingPage
+from app.modules.admin.services.availability import (
+    SERVICE_KEYS,
+    public_service_visibility,
+)
 from app.modules.booking.services.cab_availability import (
     filter_enabled_cab_trip_types,
 )
@@ -77,6 +82,7 @@ ACTIVE = "ACTIVE"
 _PRICE_CLAUSES: Dict[str, Tuple[str, ...]] = {
     "CITY_HUB": ("hotel", "tour", "cab"),
     "CITY_CABS": ("cab",),
+    "CITY_CAR_RENTAL": ("cab",),
     "CITY_HOTELS": ("hotel",),
     "CITY_TOURS": ("tour",),
     "STATE_HOTELS": ("hotel",),
@@ -95,6 +101,7 @@ _STAT_KEYS: Dict[str, Tuple[str, ...]] = {
         "avg_hotel_rating",
     ),
     "CITY_CABS": ("cab_from", "vehicle_count"),
+    "CITY_CAR_RENTAL": ("cab_from", "vehicle_count"),
     "PLACE_CABS": ("cab_from", "vehicle_count"),
     "CITY_HOTELS": ("hotel_count", "hotel_from", "avg_hotel_rating"),
     "STATE_HOTELS": ("hotel_count", "hotel_from", "avg_hotel_rating"),
@@ -108,6 +115,7 @@ _STAT_KEYS: Dict[str, Tuple[str, ...]] = {
 _HEADLINES = {
     "CITY_HUB": "{city} — cabs, hotels & tour packages",
     "CITY_CABS": "Cab Booking in {city}",
+    "CITY_CAR_RENTAL": "Car Rental in {city} with Driver",
     "CITY_HOTELS": "Hotel Booking in {city}",
     "CITY_TOURS": "Tour Packages in {city}",
     "STATE_HOTELS": "Hotel Booking in {state}",
@@ -118,6 +126,7 @@ _HEADLINES = {
 _EYEBROWS = {
     "CITY_HUB": "WayTero {region}",
     "CITY_CABS": "Cabs in {region}",
+    "CITY_CAR_RENTAL": "Car hire in {region}",
     "CITY_HOTELS": "Hotels in {region}",
     "CITY_TOURS": "Tours in {region}",
     "STATE_HOTELS": "Hotels in {region}",
@@ -128,6 +137,10 @@ _EYEBROWS = {
 _CTA = {
     "CITY_HUB": ("Explore {city}", "/hotels?city_id={city_id}"),
     "CITY_CABS": ("Book a cab in {city}", "/cabs?city_id={city_id}&trip_type=LOCAL"),
+    "CITY_CAR_RENTAL": (
+        "Book a car in {city}",
+        "/cabs?city_id={city_id}&trip_type=DAILY",
+    ),
     "CITY_HOTELS": ("See hotels in {city}", "/hotels?city_id={city_id}"),
     "CITY_TOURS": ("Browse {city} tours", "/tours?destination={city}"),
     "STATE_HOTELS": ("See hotels in {state}", "/hotels"),
@@ -665,6 +678,7 @@ class LandingPageService:
         scope_name: str,
         region_name: str,
         prices: Optional[Dict[str, Any]] = None,
+        hidden: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Fill every NULL slot with something true.
@@ -722,22 +736,40 @@ class LandingPageService:
             keywords = _default_keywords(page.page_type, pretty, region_name)
 
         cta_text, cta_link = _CTA[page.page_type]
-        return {
-            "eyebrow": eyebrow,
-            "headline": headline,
-            "subheadline": subheadline,
-            "body_text": body_text,
-            "cta_text": _clean_str(page.cta_text)
-            or cta_text.format(city=pretty, state=pretty, city_id=page.city_id or ""),
-            "cta_link": _clean_str(page.cta_link)
-            or cta_link.format(city=pretty, state=pretty, city_id=page.city_id or ""),
-            "cta2_text": _clean_str(page.cta2_text),
-            "cta2_link": _clean_str(page.cta2_link),
-            "seo_title": seo_title,
-            "seo_description": seo_description,
-            "seo_keywords": keywords,
-            "canonical_path": f"/{page.slug}",
-        }
+        cleaned = _strip_hidden_copy(
+            {
+                "eyebrow": eyebrow,
+                "headline": headline,
+                "subheadline": subheadline,
+                "body_text": body_text,
+                "cta_text": _clean_str(page.cta_text)
+                or cta_text.format(
+                    city=pretty, state=pretty, city_id=page.city_id or ""
+                ),
+                "cta_link": _clean_str(page.cta_link)
+                or cta_link.format(
+                    city=pretty, state=pretty, city_id=page.city_id or ""
+                ),
+                "cta2_text": _clean_str(page.cta2_text),
+                "cta2_link": _clean_str(page.cta2_link),
+                "seo_title": seo_title,
+                "seo_description": seo_description,
+                "seo_keywords": keywords,
+                "canonical_path": f"/{page.slug}",
+            },
+            hidden or [],
+        )
+        # A cleaned field can come back empty when the only copy it had was
+        # about the hidden vertical. Never emit a blank H1 or SEO slot.
+        if not cleaned["headline"]:
+            cleaned["headline"] = f"{pretty} travel booking"
+        if not cleaned["seo_title"]:
+            cleaned["seo_title"] = cleaned["headline"][:120]
+        if not cleaned["seo_description"]:
+            cleaned["seo_description"] = (
+                cleaned["subheadline"] or cleaned["headline"]
+            )[:320]
+        return cleaned
 
     # ══════════════════════════════════════════════════════════════════
     # Price derivation — Decimal all the way, float only at the JSON edge
@@ -822,11 +854,18 @@ class LandingPageService:
             out["tour_count"] = int(tour_row["tour_count"] or 0)
             out["tour_from"] = _money(tour_row["from_price"])
 
-        if page.page_type in ("CITY_CABS", PLACE_CABS):
+        if page.page_type in (
+            "CITY_CABS",
+            "CITY_CAR_RENTAL",
+            "CITY_HUB",
+            PLACE_CABS,
+        ):
             # Priced from the rental rate card, not the per-km rule tables, so
             # the page quotes what checkout charges. A place page leads with
             # the local hire and one-way package a traveller at an airport or
             # station actually books, so the daily product is left out there.
+            # The city hub carries cab prices for the same reason: it is the
+            # page a visitor lands on before choosing a service.
             fares = await LandingPageService.cab_package_matrix(
                 db,
                 int(city_id or 0),
@@ -1296,11 +1335,23 @@ class LandingPageService:
                 await db.execute(
                     text(
                         """
-                SELECT id, category_name, seating_capacity, luggage_capacity,
-                       image_url, icon_url
-                  FROM vehicle_categories
-                 WHERE is_active = TRUE
-                 ORDER BY display_order ASC, id ASC
+                SELECT vc.id, vc.category_name, vc.seating_capacity,
+                       vc.luggage_capacity, vc.image_url, vc.icon_url,
+                       -- A category is sellable when the published card prices
+                       -- it, or when the fare engine has a per-km rule for it
+                       -- (city or platform default). The fleet grid links only
+                       -- sellable categories; a card with no price at all
+                       -- would open an empty results page.
+                       (EXISTS (SELECT 1 FROM cab_rental_rates cr
+                                 WHERE cr.vehicle_category_id = vc.id
+                                   AND cr.is_active = TRUE)
+                        OR EXISTS (SELECT 1 FROM vehicle_pricing_rules r
+                                    WHERE r.vehicle_category_id = vc.id)
+                        OR EXISTS (SELECT 1 FROM default_vehicle_pricing_rules d
+                                    WHERE d.vehicle_category_id = vc.id)) AS bookable
+                  FROM vehicle_categories vc
+                 WHERE vc.is_active = TRUE
+                 ORDER BY vc.display_order ASC, vc.id ASC
                 """
                     )
                 )
@@ -1316,6 +1367,7 @@ class LandingPageService:
                 "luggage_capacity": r["luggage_capacity"],
                 "image_url": r["image_url"],
                 "icon_url": r["icon_url"],
+                "bookable": bool(r["bookable"]),
             }
             for r in rows
         ]
@@ -1415,13 +1467,23 @@ class LandingPageService:
             city_name if is_place else (state_name if page.city_id else scope_name)
         )
 
+        # A vertical the platform has switched off (or that has no bookable
+        # supply) must not leak through this bundle: the website hides those
+        # pages entirely, so a hub page still showing a hotel grid, a hotel
+        # stat chip or a /hotels CTA is advertising something nobody can book.
+        visible = await public_service_visibility(db)
+        hidden = [key for key in SERVICE_KEYS if not visible.get(key)]
+
         prices = await LandingPageService.derive_prices(db, page)
+        if hidden:
+            prices = _zero_hidden_prices(prices, hidden)
         derived = await LandingPageService.derive_copy(
             db,
             page,
             scope_name=scope_name,
             region_name=region_name or "",
             prices=prices,
+            hidden=hidden,
         )
 
         blocks = (
@@ -1429,6 +1491,60 @@ class LandingPageService:
             if isinstance(page.blocks, list) and page.blocks
             else _default_blocks(page.page_type)
         )
+        # The city hub is the page most visitors land on first, so it shows the
+        # fare card and fleet before the tour grid — same sections the cab page
+        # uses, priced by the same rate card. Injected only when the admin has
+        # not added them: an authored block keeps its place and title.
+        if page.page_type == "CITY_HUB" and "CAB" not in hidden:
+            existing_types = {b.get("type") for b in blocks if isinstance(b, dict)}
+            cab_blocks: List[Dict[str, Any]] = []
+            if "fare_matrix" not in existing_types:
+                cab_blocks.append(
+                    {
+                        "type": "fare_matrix",
+                        "title": f"Cab fares in {_pretty(scope_name)}",
+                    }
+                )
+            if "vehicle_grid" not in existing_types:
+                cab_blocks.append(
+                    {"type": "vehicle_grid", "title": "Choose your vehicle"}
+                )
+            if cab_blocks:
+                # Directly under the proof strip: the highlights promise cabs
+                # and the fare card immediately proves it. Falls back to the
+                # top of the page when the hub has neither block.
+                anchor = next(
+                    (
+                        index + 1
+                        for index, block in enumerate(blocks)
+                        if isinstance(block, dict) and block.get("type") == "stats"
+                    ),
+                    None,
+                )
+                if anchor is None:
+                    anchor = next(
+                        (
+                            index + 1
+                            for index, block in enumerate(blocks)
+                            if isinstance(block, dict)
+                            and block.get("type") == "highlights"
+                        ),
+                        0,
+                    )
+                blocks = [
+                    *blocks[:anchor],
+                    *cab_blocks,
+                    *blocks[anchor:],
+                ]
+        if hidden:
+            blocks = [
+                b
+                for b in blocks
+                if not (
+                    isinstance(b, dict)
+                    and _BLOCK_SERVICE.get(str(b.get("type"))) in hidden
+                )
+            ]
         block_types = {b.get("type") for b in blocks if isinstance(b, dict)}
 
         place_tokens = (
@@ -1437,17 +1553,17 @@ class LandingPageService:
         hotels: List[Dict[str, Any]] = []
         tours: List[Dict[str, Any]] = []
         vehicles: List[Dict[str, Any]] = []
-        if "hotel_grid" in block_types:
+        if "hotel_grid" in block_types and "HOTEL" not in hidden:
             limit = _block_limit(blocks, "hotel_grid", 9)
             hotels = await LandingPageService.hotels_for(
                 db, page, limit=limit, place_tokens=place_tokens
             )
-        if "tour_grid" in block_types:
+        if "tour_grid" in block_types and "TOUR" not in hidden:
             limit = _block_limit(blocks, "tour_grid", 9)
             tours = await LandingPageService.tours_for(
                 db, page, limit=limit, place_tokens=place_tokens
             )
-        if "vehicle_grid" in block_types:
+        if "vehicle_grid" in block_types and "CAB" not in hidden:
             vehicles = await LandingPageService.vehicles_for(db)
 
         if is_place:
@@ -1471,6 +1587,15 @@ class LandingPageService:
             page, page.page_type, scope_name
         )
         stats = LandingPageService.resolve_stats(page, prices)
+        if hidden:
+            stats = [
+                s for s in stats if not _mentions_hidden_service(s.get("label"), hidden)
+            ]
+            derived = _strip_hidden_copy(derived, hidden)
+            if _href_into_hidden(derived.get("cta_link"), hidden):
+                derived["cta_text"], derived["cta_link"] = _fallback_cta(page, visible)
+            if _href_into_hidden(derived.get("cta2_link"), hidden):
+                derived["cta2_text"], derived["cta2_link"] = None, None
         highlights = (
             page.highlights
             if isinstance(page.highlights, list) and page.highlights
@@ -1480,6 +1605,25 @@ class LandingPageService:
             page.gallery if isinstance(page.gallery, list) and page.gallery else []
         )
         faqs = page.faqs if isinstance(page.faqs, list) and page.faqs else []
+        if hidden:
+            # A highlight or Q&A that exists only for the closed vertical goes
+            # with it; an edited answer cannot be trusted to stay coherent.
+            highlights = [
+                item
+                for item in highlights
+                if not (
+                    _mentions_hidden_service(item.get("title"), hidden)
+                    or _mentions_hidden_service(item.get("text"), hidden)
+                )
+            ]
+            faqs = [
+                item
+                for item in faqs
+                if not (
+                    _mentions_hidden_service(item.get("question"), hidden)
+                    or _mentions_hidden_service(item.get("answer"), hidden)
+                )
+            ]
 
         scope: Dict[str, Any] = {
             "kind": "place" if is_place else "city" if page.city_id else "state",
@@ -1567,7 +1711,11 @@ class LandingPageService:
             "hotels": hotels,
             "tours": tours,
             "vehicles": vehicles,
-            "siblings": await LandingPageService.siblings(db, page),
+            "siblings": [
+                link
+                for link in await LandingPageService.siblings(db, page)
+                if _PAGE_TYPE_SERVICE.get(link.get("page_type")) not in hidden
+            ],
             "nearby": await LandingPageService.nearby(db, page),
             "meta": {
                 "updated_at": page.updated_at,
@@ -1667,7 +1815,11 @@ class LandingPageService:
                 lambda v: {
                     "value": _rupiah(v),
                     "suffix": "",
-                    "label": "Cab trip from",
+                    "label": (
+                        "Car rental from"
+                        if page.page_type == "CITY_CAR_RENTAL"
+                        else "Cab trip from"
+                    ),
                 },
             ),
             "vehicle_count": (
@@ -1883,12 +2035,29 @@ class LandingPageService:
         actor_id: Optional[str],
     ) -> List[str]:
         created: List[str] = []
+        # Keyword pages follow the city's cab page: a car-rental page is only
+        # provisioned once a CITY_CABS page for that city is actually
+        # published. Otherwise every serviceable-looking city would get a
+        # draft car-rental URL for a service it has no fleet for.
+        cab_page_published = bool(
+            (
+                await db.execute(
+                    select(LandingPage.id).where(
+                        LandingPage.page_type == "CITY_CABS",
+                        LandingPage.city_id == city.id,
+                        LandingPage.is_published.is_(True),
+                    )
+                )
+            ).scalar()
+        )
         specs = [
             ("CITY_HUB", None),
             ("CITY_CABS", "CAB"),
             ("CITY_HOTELS", "HOTEL"),
             ("CITY_TOURS", "TOUR"),
         ]
+        if cab_page_published:
+            specs.append(("CITY_CAR_RENTAL", "CAB"))
         for index, (page_type, service_type) in enumerate(specs):
             try:
                 slug = LandingPageService.derive_slug(page_type, city.name)
@@ -2346,6 +2515,184 @@ def _as_uuid(value: Any) -> Optional[UUID]:
         return None
 
 
+# ── Service-aware filtering ──────────────────────────────────────────────
+# Every public surface has to agree on which verticals are open. The landing
+# payload is built server-side, so a hub page must lose the blocks, stat chips,
+# prices, internal links and copy that belong to a vertical the platform has
+# switched off (or that has no bookable supply).
+
+# Block types that exist only to sell one vertical.
+_BLOCK_SERVICE: Dict[str, str] = {
+    "hotel_grid": "HOTEL",
+    "tour_grid": "TOUR",
+    "fare_matrix": "CAB",
+    "vehicle_grid": "CAB",
+}
+
+# Words that name a vertical in copy. Deliberately narrow: a false positive
+# deletes a true sentence, so each term is a noun the page would be advertising.
+_HIDDEN_SERVICE_TERMS: Dict[str, str] = {
+    "HOTEL": r"hotels?|stays?|rooms?|nightly|accommodation",
+    "TOUR": r"tour packages?|tours?|itinerar(?:y|ies)|holidays?",
+    "CAB": r"cabs?|taxis?|drivers?",
+}
+
+
+def _hidden_term_pattern(hidden: List[str]) -> Optional["re.Pattern[str]"]:
+    terms = [_HIDDEN_SERVICE_TERMS[k] for k in hidden if k in _HIDDEN_SERVICE_TERMS]
+    if not terms:
+        return None
+    return re.compile(rf"\b(?:{'|'.join(terms)})\b", re.IGNORECASE)
+
+
+def _mentions_hidden_service(value: Any, hidden: List[str]) -> bool:
+    pattern = _hidden_term_pattern(hidden)
+    return bool(pattern and value is not None and pattern.search(str(value)))
+
+
+def _zero_hidden_prices(prices: Dict[str, Any], hidden: List[str]) -> Dict[str, Any]:
+    """A hidden vertical contributes no count, no "from" price and no fare rows,
+    so the derived copy and the JSON-LD offer cannot quote it."""
+    out = dict(prices)
+    if "HOTEL" in hidden:
+        out.update(hotel_from=None, hotel_count=0, avg_hotel_rating=None)
+    if "TOUR" in hidden:
+        out.update(tour_from=None, tour_count=0)
+    if "CAB" in hidden:
+        out.update(cab_from=None, vehicle_count=0, cab_fares=[])
+    return out
+
+
+def _href_into_hidden(href: Any, hidden: List[str]) -> bool:
+    """True when a link points at a hidden vertical's pages."""
+    if not href or not hidden:
+        return False
+    path = (
+        re.sub(r"^https?://[^/]+", "", str(href))
+        .split("?")[0]
+        .split("#")[0]
+        .rstrip("/")
+        or "/"
+    )
+    bases = {
+        "HOTEL": ("/hotels", "/hotel"),
+        "TOUR": ("/tours", "/tour"),
+        "CAB": ("/cabs", "/cab"),
+    }
+    return any(
+        path == base or path.startswith(base + "/")
+        for key in hidden
+        for base in bases.get(key, ())
+    )
+
+
+def _fallback_cta(page: LandingPage, visible: Dict[str, bool]) -> Tuple[str, str]:
+    """The hub CTA points at /hotels. With that vertical closed it has to point
+    at something a visitor can actually book."""
+    pretty = _pretty(page.display_name or "") or "your city"
+    if visible.get("CAB") and page.city_id:
+        return (
+            f"Book a cab in {pretty}",
+            f"/cabs?city_id={page.city_id}&trip_type=LOCAL",
+        )
+    if visible.get("TOUR"):
+        return "Browse tour packages", "/tours"
+    if visible.get("CAB"):
+        return "Book a cab", "/cabs"
+    return "Contact WayTero", "/contact"
+
+
+def _clean_service_list_mention(sentence: str, noun: str) -> str:
+    """Remove one service from an enumeration — "cabs, hotels & tour packages"
+    becomes "cabs & tour packages", not "cabs, & tour packages"."""
+    patterns = (
+        (rf",\s*(?:{noun})\s*,?\s+or\s+", " or "),
+        (rf"^\s*(?:{noun})\s*(?:&|and)\s+", ""),
+        (rf"\b(?:{noun})\s*,\s*", ""),
+        (rf",\s*(?:{noun})\s*(&|and)\s+", r" \1 "),
+        (rf"\s*(?:&|and)\s+(?:{noun})\b", ""),
+        (rf",\s*(?:{noun})\b", ""),
+    )
+    for pattern, replacement in patterns:
+        sentence = re.sub(pattern, replacement, sentence, flags=re.IGNORECASE)
+    return sentence
+
+
+def _sanitize_service_copy(text: Any, hidden: List[str]) -> Any:
+    """Strip references to closed verticals from copy.
+
+    Enumerations are repaired in place. A sentence that only exists to sell
+    the closed vertical is dropped; if dropping it leaves the paragraph as a
+    dangling fragment, the paragraph goes too — a missing sentence is honest,
+    a half-sentence is not.
+    """
+    if text is None or not hidden:
+        return text
+    raw = str(text)
+    pattern = _hidden_term_pattern(hidden)
+    if pattern is None or not pattern.search(raw):
+        return raw
+
+    nouns = [term for key, term in _HIDDEN_SERVICE_TERMS.items() if key in hidden]
+    blocks: List[str] = []
+    for paragraph in raw.split("\n"):
+        if not paragraph.strip():
+            blocks.append("")
+            continue
+        if not pattern.search(paragraph):
+            blocks.append(paragraph)
+            continue
+        kept: List[str] = []
+        salvageable = True
+        for sentence in re.split(r"(?<=[.!?])\s+", paragraph.strip()):
+            if not pattern.search(sentence):
+                kept.append(sentence)
+                continue
+            cleaned = sentence
+            for noun in nouns:
+                cleaned = _clean_service_list_mention(cleaned, noun)
+            cleaned = re.sub(r"\s{2,}", " ", cleaned)
+            cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+            cleaned = cleaned.strip(" ,;:—-–")
+            if pattern.search(cleaned) or len(cleaned.split()) < 2:
+                salvageable = False
+                break
+            kept.append(cleaned)
+        if not salvageable:
+            continue
+        cleaned_paragraph = " ".join(kept)
+        if paragraph[:1].isupper() and cleaned_paragraph:
+            cleaned_paragraph = cleaned_paragraph[0].upper() + cleaned_paragraph[1:]
+        blocks.append(cleaned_paragraph)
+    return "\n".join(blocks).strip()
+
+
+def _strip_hidden_copy(derived: Dict[str, Any], hidden: List[str]) -> Dict[str, Any]:
+    """Apply the copy sanitiser to every reader-facing string in the bundle."""
+    if not hidden:
+        return derived
+    out = dict(derived)
+    for field in (
+        "eyebrow",
+        "headline",
+        "subheadline",
+        "body_text",
+        "cta_text",
+        "cta2_text",
+        "seo_title",
+        "seo_description",
+    ):
+        out[field] = _sanitize_service_copy(out.get(field), hidden)
+    pattern = _hidden_term_pattern(hidden)
+    if pattern and isinstance(out.get("seo_keywords"), list):
+        out["seo_keywords"] = [
+            keyword
+            for keyword in out["seo_keywords"]
+            if not pattern.search(str(keyword))
+        ]
+    return out
+
+
 def _jsonable(value: Any) -> Any:
     if value is None:
         return None
@@ -2421,6 +2768,7 @@ def _sibling_label(page_type: str) -> str:
     return {
         "CITY_HUB": "City overview",
         "CITY_CABS": "Cabs",
+        "CITY_CAR_RENTAL": "Car rental",
         "CITY_HOTELS": "Hotels",
         "CITY_TOURS": "Tours",
         "STATE_HOTELS": "Hotels",
@@ -2436,6 +2784,10 @@ def _default_subheadline(page_type: str, pretty: str, price_line: str) -> str:
             "instant confirmation, managed end to end by WayTero."
         ),
         "CITY_CABS": f"Local, airport and outstation cabs in {pretty} with upfront fares.",
+        "CITY_CAR_RENTAL": (
+            f"Chauffeur-driven car rental in {pretty} — hourly local packages and "
+            "full-day hire, priced from the live rate card."
+        ),
         "CITY_HOTELS": f"Verified hotels in {pretty} with real nightly rates and instant booking.",
         "CITY_TOURS": f"Itineraries, durations and per-person pricing for {pretty}.",
         "STATE_HOTELS": f"Verified hotels across {pretty} with real nightly rates.",
@@ -2457,6 +2809,14 @@ def _default_body(page_type: str, pretty: str) -> str:
             "same rules the booking engine charges. Where a city-specific rate is "
             "not configured, the platform-standard rate applies and the page says so."
         )
+    if page_type == "CITY_CAR_RENTAL":
+        return (
+            f"Car rental in {pretty} is sold as packages: a set number of hours and "
+            "kilometres with a verified driver, plus stated extra-hour and "
+            "extra-kilometre rates for anything beyond them. Every number below is "
+            "read from the same rate card checkout charges — vehicle class, hours "
+            "and distance decide the fare, and it is shown before you confirm."
+        )
     if page_type == PLACE_CABS:
         return (
             f"Pickups and drop-offs at {pretty} are quoted from the live pricing "
@@ -2468,7 +2828,7 @@ def _default_body(page_type: str, pretty: str) -> str:
         return (
             f"Listed properties in {pretty} are partner-managed and verified before "
             "they go live. The starting price is the cheapest active room category; "
-            "the property page shows inclusions, policies and GST treatment."
+            "the property page shows inclusions and policies."
         )
     if page_type in ("CITY_TOURS", "STATE_TOURS"):
         return (
@@ -2496,6 +2856,14 @@ def _default_keywords(
 ) -> List[str]:
     vertical = {
         "CITY_CABS": ["cab booking", "taxi", "cab fare", "airport cab"],
+        "CITY_CAR_RENTAL": [
+            "car rental",
+            "car hire",
+            "hire cab",
+            "cab rental",
+            "local cab service",
+            "car rental with driver",
+        ],
         "PLACE_CABS": [
             "cab booking",
             "airport cab",

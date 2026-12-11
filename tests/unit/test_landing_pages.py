@@ -40,7 +40,12 @@ from app.modules.admin.schemas.landing_pages import (
     LandingPageCreate,
     LandingPageUpdate,
 )
-from app.modules.admin.services.landing_pages import LandingPageService, _rupiah
+from app.modules.admin.services.landing_pages import (
+    LandingPageService,
+    _rupiah,
+    _sanitize_service_copy,
+    _zero_hidden_prices,
+)
 
 # ── Slug derivation ──────────────────────────────────────────────────────────
 
@@ -50,6 +55,11 @@ from app.modules.admin.services.landing_pages import LandingPageService, _rupiah
     [
         ("CITY_HUB", "Bhubaneswar", "bhubaneswar"),
         ("CITY_CABS", "Bhubaneswar", "cab-booking-in-bhubaneswar"),
+        (
+            "CITY_CAR_RENTAL",
+            "Bhubaneswar",
+            "car-rental-in-bhubaneswar",
+        ),
         ("CITY_HOTELS", "Bhubaneswar", "hotel-booking-in-bhubaneswar"),
         ("CITY_TOURS", "Bhubaneswar", "tour-packages-in-bhubaneswar"),
         ("STATE_HOTELS", "Odisha", "hotel-booking-in-odisha"),
@@ -110,10 +120,11 @@ def test_reserved_slugs_are_rejected(slug: str) -> None:
 # ── Contract self-consistency ────────────────────────────────────────────────
 
 
-def test_page_type_vocabulary_is_the_documented_seven_with_no_state_cabs() -> None:
+def test_page_type_vocabulary_has_no_state_cabs() -> None:
     assert set(PAGE_TYPES) == {
         "CITY_HUB",
         "CITY_CABS",
+        "CITY_CAR_RENTAL",
         "CITY_HOTELS",
         "CITY_TOURS",
         "STATE_HOTELS",
@@ -532,3 +543,52 @@ def test_no_price_claim_is_made_when_the_tables_have_nothing_to_say() -> None:
 )
 def test_rupiah_uses_indian_digit_grouping_and_one_symbol(value, expected: str) -> None:
     assert _rupiah(value) == expected
+
+
+# ── Hidden-service filtering ─────────────────────────────────────────────────
+
+
+def test_hub_copy_loses_a_hidden_vertical_from_its_enumeration() -> None:
+    """The hub H1 is literally "cabs, hotels & tour packages". With the hotel
+    service off the sentence must survive without the hotel word — not render
+    a comma-salad or drop the heading."""
+    assert (
+        _sanitize_service_copy("Bhubaneswar — cabs, hotels & tour packages", ["HOTEL"])
+        == "Bhubaneswar — cabs & tour packages"
+    )
+    assert (
+        _sanitize_service_copy(
+            "Cabs, hotels and tour packages in Bhubaneswar — real prices.", ["HOTEL"]
+        )
+        == "Cabs and tour packages in Bhubaneswar — real prices."
+    )
+
+
+def test_sentence_selling_only_the_hidden_vertical_is_dropped() -> None:
+    assert (
+        _sanitize_service_copy(
+            "Tour itineraries depart by road, so a package begins with a pickup at "
+            "your Bhubaneswar hotel.",
+            ["HOTEL"],
+        )
+        == ""
+    )
+
+
+def test_closed_vertical_contributes_no_price_or_count() -> None:
+    prices = {
+        "hotel_from": 1800.0,
+        "hotel_count": 3,
+        "avg_hotel_rating": 4.5,
+        "tour_from": 12000.0,
+        "tour_count": 4,
+        "cab_from": 210.0,
+        "vehicle_count": 6,
+    }
+
+    filtered = _zero_hidden_prices(prices, ["HOTEL"])
+
+    assert filtered["hotel_from"] is None
+    assert filtered["hotel_count"] == 0
+    assert filtered["tour_from"] == 12000.0
+    assert filtered["cab_from"] == 210.0

@@ -33,6 +33,7 @@ from app.modules.admin.constants.landing_pages import (
 PageTypeLiteral = Literal[
     "CITY_HUB",
     "CITY_CABS",
+    "CITY_CAR_RENTAL",
     "CITY_HOTELS",
     "CITY_TOURS",
     "STATE_HOTELS",
