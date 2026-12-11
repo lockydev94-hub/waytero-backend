@@ -5,6 +5,7 @@
 #
 # Endpoints:
 #   GET /public/routes                 — active routes for the homepage + hub
+#   GET /public/routes/fares           — starting fare for a batch of routes
 #   GET /public/routes/{slug}          — route with live per-vehicle fares
 #   GET /public/routes/{slug}/related  — sibling corridors for the switcher
 #
@@ -21,7 +22,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.modules.admin.cab_route_service import TRIP_TYPE, quote_route_vehicles
+from app.modules.admin.cab_route_service import (
+    TRIP_TYPE,
+    quote_route_vehicles,
+    route_starting_fares,
+)
 
 router = APIRouter()
 
@@ -134,6 +139,75 @@ async def list_routes(
         )
     ).scalar_one()
     return {"items": [dict(r) for r in rows], "total": int(total)}
+
+
+# ── GET /public/routes/fares ─────────────────────────────────────────────────
+# Declared before /routes/{slug}: FastAPI matches in declaration order, so
+# "fares" would otherwise be read as a route slug.
+
+
+@router.get("/routes/fares")
+async def list_route_fares(
+    slugs: str | None = Query(
+        None,
+        max_length=2000,
+        description="Comma-separated route slugs. Omit for every active route.",
+    ),
+    db: AsyncSession = Depends(get_db),
+):
+    """Starting fare for a batch of corridors — one query set, not one per card.
+
+    The homepage and the routes hub render a card per route; quoting each card
+    individually would reload the rate card for every card. This endpoint
+    prices the whole batch against the same rate card and returns null for a
+    route that has no bookable vehicle or no card row, so the website never
+    prints a made-up "from" price.
+    """
+    params: dict = {}
+    where = ["r.is_active"]
+    if slugs and slugs.strip():
+        wanted = [s.strip() for s in slugs.split(",") if s.strip()]
+        if not wanted:
+            raise HTTPException(400, "No route slugs supplied")
+        if len(wanted) > 60:
+            raise HTTPException(400, "At most 60 route slugs per request")
+        where.append("r.slug = ANY(CAST(:slugs AS TEXT[]))")
+        params["slugs"] = wanted
+
+    rows = (
+        (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT r.id, r.slug, r.pricing_city_id, r.distance_km
+                    FROM cab_routes r
+                    WHERE {" AND ".join(where)}
+                    ORDER BY r.sort_order, r.id
+                    LIMIT 60
+                    """
+                ),
+                params,
+            )
+        )
+        .mappings()
+        .all()
+    )
+    routes = [dict(r) for r in rows]
+    fares = await route_starting_fares(db, routes)
+    items = []
+    for route in routes:
+        quote = fares.get(int(route["id"]))
+        items.append(
+            {
+                "slug": route["slug"],
+                "starting_fare": float(quote["total"]) if quote else None,
+                "currency": "INR",
+                "vehicle_class": quote["vehicle_class"] if quote else None,
+                "vehicle_label": quote["vehicle_label"] if quote else None,
+                "rate_source": quote["rate_source"] if quote else None,
+            }
+        )
+    return {"items": items, "total": len(items)}
 
 
 # ── GET /public/routes/{slug} ─────────────────────────────────────────────────

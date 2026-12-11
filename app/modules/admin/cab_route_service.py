@@ -278,6 +278,88 @@ async def quote_route_vehicles(
     return out
 
 
+async def route_starting_fares(
+    db: AsyncSession, routes: list[dict]
+) -> dict[int, dict | None]:
+    """Cheapest bookable outstation quote per route, in as few queries as possible.
+
+    The homepage renders ~30 route cards; calling :func:`quote_route_vehicles`
+    per card would reload the rate card and the category list 30 times. The
+    rate card is loaded once per pricing city here (routes from one city share
+    it), and the route→vehicle links come from one query.
+
+    Returns ``{route_id: quote | None}`` where the quote carries the same
+    package total the route page and checkout charge. A route with no linked
+    vehicle, no card row or no city is ``None`` — the card then omits the price
+    instead of printing a zero.
+    """
+    if not routes:
+        return {}
+    from app.modules.booking.services.rental_booking import load_rate_card
+    from app.modules.booking.services.rental_rates import calculate_rental_fare
+
+    route_ids = [int(r["id"]) for r in routes]
+    links: dict[int, set[int]] = {}
+    for route_id, category_id in (
+        await db.execute(
+            text(
+                """
+                SELECT l.route_id, l.vehicle_category_id
+                FROM cab_route_vehicle_categories l
+                JOIN vehicle_categories vc ON vc.id = l.vehicle_category_id
+                WHERE l.route_id = ANY(CAST(:ids AS BIGINT[])) AND vc.is_active
+                """
+            ),
+            {"ids": route_ids},
+        )
+    ).all():
+        links.setdefault(int(route_id), set()).add(int(category_id))
+
+    # One rate-card load per distinct pricing city.
+    cards: dict[int, tuple[dict, dict]] = {}
+    out: dict[int, dict | None] = {}
+    for route in routes:
+        route_id = int(route["id"])
+        category_ids = links.get(route_id, set())
+        city_id = route.get("pricing_city_id")
+        distance = route.get("distance_km")
+        if not category_ids or city_id is None or distance is None:
+            out[route_id] = None
+            continue
+        city_id = int(city_id)
+        if city_id not in cards:
+            cards[city_id] = await load_rate_card(db, city_id)
+        by_class, card_source = cards[city_id]
+        if not by_class:
+            out[route_id] = None
+            continue
+
+        km = float(distance)
+        cheapest: dict | None = None
+        for vehicle_class, class_rows in by_class.items():
+            if not any(
+                str(row.get("rental_type") or "").upper() == TRIP_TYPE
+                for row in class_rows
+            ):
+                continue
+            category_id = class_rows[0].get("vehicle_category_id")
+            if category_id is None or int(category_id) not in category_ids:
+                continue
+            quote = calculate_rental_fare(
+                class_rows, rental_type=TRIP_TYPE, hours=0, km=km, days=1
+            )
+            if cheapest is None or quote.total < cheapest["total"]:
+                cheapest = {
+                    "total": quote.total,
+                    "vehicle_class": vehicle_class,
+                    "vehicle_label": class_rows[0].get("vehicle_label")
+                    or vehicle_class,
+                    "rate_source": card_source.get(vehicle_class, "PLATFORM"),
+                }
+        out[route_id] = cheapest
+    return out
+
+
 async def assert_publishable(route: CabRoute, vehicle_count: int) -> None:
     if not (route.terms_and_conditions or "").strip():
         raise ValidationException("Add terms and conditions before publishing")

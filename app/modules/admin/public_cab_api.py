@@ -16,8 +16,10 @@
 #   POST /public/cab/create-booking      — create master + cab booking (auth required)
 # ============================================================
 
+from datetime import datetime
 from decimal import Decimal
 import json
+import re
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -65,6 +67,10 @@ class PublicCityOut(BaseModel):
     state_name: Optional[str] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    # Card image for the homepage cities band: the published city landing
+    # page's banner, else the city's first tour photo. Null means the card
+    # renders its gradient fallback rather than a broken image.
+    image_url: Optional[str] = None
     # Bookable supply for this city, so a landing page or hub can link the cab
     # vertical only where a fare can actually be quoted.
     vehicle_count: int = 0
@@ -138,6 +144,11 @@ class PackageFareItem(BaseModel):
     seating_capacity: Optional[int] = None
     vehicle_category_id: int
     category_name: str
+    # The category's uploaded media, so the results card can show the fleet
+    # icon the admin set in Settings → Vehicle Categories instead of a
+    # generic glyph.
+    image_url: Optional[str] = None
+    icon_url: Optional[str] = None
     rental_type: str
     included_hours: int
     included_km: int
@@ -151,6 +162,10 @@ class PackageFareItem(BaseModel):
     extra_km_charge: Decimal
     driver_allowance: Decimal
     midnight_charge: Decimal
+    # Night-duty surcharge from the card, added to `total` when the searched
+    # pickup time falls in the night window (22:00 – 06:00 IST).
+    night_charge: Decimal
+    is_night: bool
     total: Decimal
     rate_source: str  # CITY | PLATFORM
     toll_included: bool
@@ -190,6 +205,9 @@ class TripCheckIn(BaseModel):
     stops: List[CabStopIn] = []
     pickup_datetime: Optional[str] = None
     return_datetime: Optional[str] = None
+    # A local round trip or a Cab Rent driven back to the pickup: the measured
+    # route counts twice, because the car drives it both ways.
+    return_to_pickup: bool = False
     # Only used when the route cannot be measured — a local hire with no drop.
     distance_km: Optional[float] = None
 
@@ -209,6 +227,8 @@ class CreateCabBookingIn(BaseModel):
     # Places the car visits between pickup and drop. The server measures each
     # leg, so a detour is part of the distance rather than a free extra.
     stops: List[CabStopIn] = []
+    # Local round trip / Cab Rent back to the pickup — distance covers both legs.
+    return_to_pickup: bool = False
     pickup_datetime: str  # ISO format
     # Return datetime for ROUND_TRIP — required so the fare engine can
     # compute ``trip_days`` when the matched pricing rule uses
@@ -221,6 +241,14 @@ class CreateCabBookingIn(BaseModel):
     # default for a client that does not ask for packages.
     pricing_mode: Optional[str] = None
     vehicle_class: Optional[str] = None
+    # A published taxi package the customer came from. When present the
+    # package's fixed distance and day count price the trip, and an admin's
+    # per-vehicle price override is the amount charged.
+    taxi_package_slug: Optional[str] = None
+    # The exact car the customer picked from the listing. Optional so an older
+    # client (or a category-only booking) still works; when present it is
+    # validated against the selected class/category below.
+    cab_model_id: Optional[int] = None
     hours: Optional[float] = None
     km: Optional[float] = None
     days: Optional[int] = None
@@ -295,7 +323,29 @@ async def list_cab_cities(db: AsyncSession = Depends(get_db)):
                ) AS vehicle_count,
                EXISTS (SELECT 1 FROM vehicle_pricing_rules r
                         WHERE r.city_id = c.id) AS has_city_rules,
-               EXISTS (SELECT 1 FROM default_vehicle_pricing_rules) AS has_default_rules
+               EXISTS (SELECT 1 FROM default_vehicle_pricing_rules) AS has_default_rules,
+               COALESCE(
+                 (SELECT lp.banner_image_url
+                    FROM landing_pages lp
+                   WHERE lp.city_id = c.id
+                     AND lp.is_published
+                     AND lp.banner_image_url IS NOT NULL
+                   ORDER BY CASE lp.page_type
+                              WHEN 'CITY_HUB' THEN 0
+                              WHEN 'CITY_CABS' THEN 1
+                              WHEN 'CITY_TOURS' THEN 2
+                              ELSE 3 END,
+                            lp.display_order
+                   LIMIT 1),
+                 (SELECT m.media_url
+                    FROM tour_packages tp
+                    JOIN tour_package_media m ON m.package_id = tp.id
+                   WHERE tp.city_id = c.id
+                     AND tp.status = 'ACTIVE'
+                     AND m.media_url IS NOT NULL
+                   ORDER BY (m.is_primary IS NOT TRUE), m.display_order
+                   LIMIT 1)
+               ) AS image_url
         FROM cities c
         LEFT JOIN states s ON s.id = c.state_id
         WHERE c.is_active = TRUE
@@ -324,6 +374,7 @@ async def list_cab_cities(db: AsyncSession = Depends(get_db)):
                 vehicle_count=vehicle_count,
                 has_pricing=vehicle_count > 0,
                 pricing_source=source,
+                image_url=r.image_url,
             )
         )
     return out
@@ -413,6 +464,38 @@ class PricePackageOut(BaseModel):
     night_halt_included: bool
 
 
+class PublicCabModelOut(BaseModel):
+    """One actual car inside a rate class, for the website listing.
+
+    No price: the class's packages are the price. Media and SEO are optional,
+    and image_url falls back to the category image so a newly added car is
+    never a blank card.
+    """
+
+    id: int
+    name: str
+    slug: str
+    vehicle_class: str
+    vehicle_label: str
+    vehicle_category_id: int
+    category_name: str
+    seating_capacity: Optional[int] = None
+    luggage_capacity: Optional[int] = None
+    description: Optional[str] = None
+    image_url: Optional[str] = None
+    icon_url: Optional[str] = None
+    features: List[str] = []
+    seo_title: Optional[str] = None
+    seo_description: Optional[str] = None
+    seo_keywords: Optional[str] = None
+    display_order: int = 0
+    is_featured: bool = False
+    # Physical cars a partner has linked to this master model and that are
+    # ACTIVE in the requested city (0 when the city is unknown). Listing it
+    # lets the site say "available" without guessing from a category count.
+    available_vehicles: int = 0
+
+
 class PriceClassOut(BaseModel):
     """One supplier vehicle class with every package the city sells for it."""
 
@@ -423,6 +506,10 @@ class PriceClassOut(BaseModel):
     vehicle_category_id: int
     category_name: str
     image_url: Optional[str] = None
+    icon_url: Optional[str] = None
+    # The cars in this class. Empty for a class the admin has not split yet;
+    # the website then keeps the class row rather than hiding the price.
+    models: List[PublicCabModelOut] = []
     # CITY — the city's own sheet prices this class; PLATFORM — the standard
     # card does. Stated so a price page never implies a local rate that is not.
     rate_source: Literal["CITY", "PLATFORM"] = "PLATFORM"
@@ -441,6 +528,104 @@ class PublicCabPriceListOut(BaseModel):
 
 
 _RENTAL_TYPE_ORDER = {"LOCAL": 0, "OUTSTATION": 1, "DAILY": 2}
+
+
+async def _load_public_models(
+    db: AsyncSession, city_id: Optional[int] = None
+) -> List[PublicCabModelOut]:
+    """Every active master car, with the rate-class label that prices it and
+    how many active partner vehicles are linked in ``city_id``."""
+    rows = (
+        (
+            await db.execute(
+                text(
+                    """
+                    SELECT m.id, m.name, m.slug, m.vehicle_class,
+                           m.vehicle_category_id, m.seating_capacity,
+                           m.luggage_capacity, m.description, m.image_url,
+                           m.icon_url, m.features, m.seo_title,
+                           m.seo_description, m.seo_keywords, m.display_order,
+                           m.is_featured, c.category_name,
+                           c.image_url AS category_image_url,
+                           COALESCE(r.vehicle_label, m.vehicle_class)
+                               AS vehicle_label,
+                           (SELECT COUNT(*) FROM vehicles v
+                             WHERE v.cab_model_id = m.id
+                               AND v.status = 'ACTIVE'
+                               AND v.deleted_at IS NULL
+                               AND (CAST(:city_id AS BIGINT) IS NULL
+                                    OR v.city_id = :city_id)) AS available_vehicles
+                      FROM cab_models m
+                      JOIN vehicle_categories c
+                             ON c.id = m.vehicle_category_id
+                      LEFT JOIN LATERAL (
+                          SELECT vehicle_label
+                            FROM cab_rental_rates
+                           WHERE vehicle_class = m.vehicle_class
+                           ORDER BY city_id NULLS FIRST
+                           LIMIT 1
+                      ) r ON TRUE
+                     WHERE m.is_active = TRUE
+                       AND c.is_active = TRUE
+                     ORDER BY m.display_order, c.category_name, m.name
+                    """
+                ),
+                {"city_id": city_id},
+            )
+        )
+        .mappings()
+        .all()
+    )
+    models: List[PublicCabModelOut] = []
+    for row in rows:
+        features = row.get("features")
+        if isinstance(features, str):
+            try:
+                features = json.loads(features)
+            except ValueError:
+                features = []
+        models.append(
+            PublicCabModelOut(
+                id=int(row["id"]),
+                name=row["name"],
+                slug=row["slug"],
+                vehicle_class=row["vehicle_class"],
+                vehicle_label=row["vehicle_label"],
+                vehicle_category_id=int(row["vehicle_category_id"]),
+                category_name=row["category_name"],
+                seating_capacity=row.get("seating_capacity"),
+                luggage_capacity=row.get("luggage_capacity"),
+                description=row.get("description"),
+                image_url=row.get("image_url") or row.get("category_image_url"),
+                icon_url=row.get("icon_url"),
+                features=features or [],
+                seo_title=row.get("seo_title"),
+                seo_description=row.get("seo_description"),
+                seo_keywords=row.get("seo_keywords"),
+                display_order=int(row.get("display_order") or 0),
+                is_featured=bool(row.get("is_featured")),
+                available_vehicles=int(row.get("available_vehicles") or 0),
+            )
+        )
+    return models
+
+
+@router.get(
+    "/models",
+    response_model=List[PublicCabModelOut],
+    summary="Active cab models for listings and vehicle linking (no auth)",
+    description=(
+        "Every active car in the master, with the rate class that prices it, "
+        "its media/SEO fields, and how many ACTIVE partner vehicles are linked "
+        "in the requested city. Prices are intentionally absent: the class "
+        "price list is the only price source."
+    ),
+)
+async def list_public_cab_models(
+    city_id: Optional[int] = Query(None, gt=0),
+    db: AsyncSession = Depends(get_db),
+):
+    return await _load_public_models(db, city_id)
 
 
 @router.get(
@@ -482,8 +667,8 @@ async def get_cab_price_list(city_id: int, db: AsyncSession = Depends(get_db)):
             (
                 await db.execute(
                     text(
-                        "SELECT id, category_name, seating_capacity, image_url "
-                        "FROM vehicle_categories WHERE is_active = TRUE"
+                        "SELECT id, category_name, seating_capacity, image_url, "
+                        "icon_url FROM vehicle_categories WHERE is_active = TRUE"
                     )
                 )
             )
@@ -491,6 +676,9 @@ async def get_cab_price_list(city_id: int, db: AsyncSession = Depends(get_db)):
             .all()
         )
     }
+    models_by_class: dict[str, List[PublicCabModelOut]] = {}
+    for model in await _load_public_models(db, city_id):
+        models_by_class.setdefault(model.vehicle_class, []).append(model)
 
     def _money(value) -> Decimal:
         return Decimal(str(value or 0))
@@ -537,7 +725,9 @@ async def get_cab_price_list(city_id: int, db: AsyncSession = Depends(get_db)):
                 vehicle_category_id=int(category_id),
                 category_name=category["category_name"],
                 image_url=category.get("image_url"),
+                icon_url=category.get("icon_url"),
                 rate_source=source.get(vehicle_class, "PLATFORM"),
+                models=models_by_class.get(vehicle_class, []),
                 packages=packages,
             )
         )
@@ -559,6 +749,228 @@ async def get_cab_price_list(city_id: int, db: AsyncSession = Depends(get_db)):
         city_name=city["name"],
         rental_types=rental_types,
         classes=classes,
+    )
+
+
+# ── GET /public/cab/models/{slug} ────────────────────────────────────────────
+
+
+class PublicSelfDriveMatchOut(BaseModel):
+    """The self-drive twin of a chauffeur car, when one exists.
+
+    Matched by name: both catalogues are maintained by the same admin, so a
+    self-drive car named like the cab model ("Maruti XL6") is the same vehicle
+    offered without a driver. No match means no band — a wrong car is worse
+    than no upsell.
+    """
+
+    id: int
+    name: str
+    slug: str
+    per_day_price: float
+    security_deposit: float
+    seating_capacity: Optional[int] = None
+    transmission: str = "MANUAL"
+    fuel_type: Optional[str] = None
+    image_url: Optional[str] = None
+    features: List[str] = []
+    city_name: Optional[str] = None
+    vehicle_count: int = 0
+
+
+class PublicCabModelDetailOut(BaseModel):
+    """Everything a car's own landing page renders, from one request.
+
+    The price is the rate card's, never a field on the model: `packages` is the
+    same list checkout charges from, and `fare_from` is the cheapest of them.
+    """
+
+    city_id: int
+    city_name: str
+    state_name: Optional[str] = None
+    model: PublicCabModelOut
+    vehicle_class: str
+    vehicle_label: str
+    category_id: int
+    category_name: str
+    category_image_url: Optional[str] = None
+    category_icon_url: Optional[str] = None
+    packages: List[PricePackageOut] = []
+    rental_types: List[str] = []
+    rate_source: Literal["CITY", "PLATFORM"] = "PLATFORM"
+    fare_from: Optional[Decimal] = None
+    # The other cars priced by the same rate class, for the "same class" strip.
+    siblings: List[PublicCabModelOut] = []
+    self_drive_enabled: bool = False
+    self_drive: Optional[PublicSelfDriveMatchOut] = None
+
+
+_GENERIC_CAR_WORDS = {"cab", "taxi", "car", "the", "with", "driver", "rental"}
+
+
+def _name_tokens(value: str) -> set[str]:
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]+", (value or "").lower())
+        if token not in _GENERIC_CAR_WORDS
+    }
+
+
+def _same_vehicle(model_name: str, car_name: str) -> bool:
+    """Same car under two catalogues — one name must fully cover the other.
+
+    "Swift Dzire" and "Maruti Swift Dzire" match; "Hyundai Aura" and "Hyundai
+    Verna" do not, because neither name's tokens cover the other's.
+    """
+    a, b = _name_tokens(model_name), _name_tokens(car_name)
+    if not a or not b:
+        return False
+    return a <= b or b <= a
+
+
+async def _resolve_city(db: AsyncSession, city_id: Optional[int]) -> dict:
+    """The city a car page quotes. Explicit id first, else the home city."""
+    params: dict = {}
+    where = ["c.is_active = TRUE"]
+    order = "ORDER BY (c.city_code = 'BBS') DESC, c.id"
+    if city_id:
+        where.append("c.id = :city_id")
+        params["city_id"] = city_id
+        order = ""
+    city = (
+        (
+            await db.execute(
+                text(
+                    f"""
+                    SELECT c.id, c.name, s.name AS state_name
+                      FROM cities c
+                      LEFT JOIN states s ON s.id = c.state_id
+                     WHERE {' AND '.join(where)}
+                     {order}
+                     LIMIT 1
+                    """
+                ),
+                params,
+            )
+        )
+        .mappings()
+        .first()
+    )
+    if city is None:
+        raise HTTPException(status_code=404, detail="City not found")
+    return dict(city)
+
+
+@router.get(
+    "/models/{slug}",
+    response_model=PublicCabModelDetailOut,
+    summary="One car's public landing-page data (no auth)",
+    description=(
+        "The car, the rate-card packages that price its class, the other cars "
+        "in that class, and its self-drive twin when one is listed. Prices are "
+        "the published card checkout uses; a car whose class has no card row "
+        "is not quotable and returns 404 rather than an invented fare."
+    ),
+)
+async def get_public_cab_model_detail(
+    slug: str,
+    city_id: Optional[int] = Query(None, gt=0),
+    db: AsyncSession = Depends(get_db),
+):
+    city = await _resolve_city(db, city_id)
+    card = await get_cab_price_list(int(city["id"]), db)
+
+    matched: Optional[PriceClassOut] = None
+    model: Optional[PublicCabModelOut] = None
+    for cls in card.classes:
+        for candidate in cls.models:
+            if candidate.slug == slug:
+                matched, model = cls, candidate
+                break
+        if matched is not None:
+            break
+    if matched is None or model is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Cab model not found in the published price list for this city.",
+        )
+
+    from app.modules.admin.self_drive_api import load_settings
+
+    settings = await load_settings(db)
+    self_drive: Optional[PublicSelfDriveMatchOut] = None
+    if settings["enabled"]:
+        car_rows = (
+            (
+                await db.execute(
+                    text(
+                        """
+                        SELECT c.id, c.name, c.slug, c.per_day_price,
+                               c.security_deposit, c.seating_capacity,
+                               c.transmission, c.fuel_type, c.image_url,
+                               c.features, ci.name AS city_name,
+                               (SELECT COUNT(*) FROM vehicles v
+                                 WHERE v.self_drive_car_id = c.id
+                                   AND v.is_self_drive = TRUE
+                                   AND v.status = 'ACTIVE'
+                                   AND v.deleted_at IS NULL) AS vehicle_count
+                          FROM self_drive_cars c
+                          LEFT JOIN cities ci ON ci.id = c.city_id
+                         WHERE c.is_active = TRUE
+                           AND (c.city_id = :city_id OR c.city_id IS NULL)
+                         ORDER BY c.display_order, c.id
+                        """
+                    ),
+                    {"city_id": int(city["id"])},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        for row in car_rows:
+            if not _same_vehicle(model.name, row["name"]):
+                continue
+            features = row.get("features")
+            if isinstance(features, str):
+                try:
+                    features = json.loads(features)
+                except ValueError:
+                    features = []
+            self_drive = PublicSelfDriveMatchOut(
+                id=int(row["id"]),
+                name=row["name"],
+                slug=row["slug"],
+                per_day_price=float(row["per_day_price"] or 0),
+                security_deposit=float(row["security_deposit"] or 0),
+                seating_capacity=row.get("seating_capacity"),
+                transmission=row.get("transmission") or "MANUAL",
+                fuel_type=row.get("fuel_type"),
+                image_url=row.get("image_url"),
+                features=features or [],
+                city_name=row.get("city_name"),
+                vehicle_count=int(row.get("vehicle_count") or 0),
+            )
+            break
+
+    fare_from = min((p.price for p in matched.packages), default=None)
+    return PublicCabModelDetailOut(
+        city_id=int(city["id"]),
+        city_name=city["name"],
+        state_name=city.get("state_name"),
+        model=model,
+        vehicle_class=matched.vehicle_class,
+        vehicle_label=matched.vehicle_label,
+        category_id=matched.vehicle_category_id,
+        category_name=matched.category_name,
+        category_image_url=matched.image_url,
+        category_icon_url=matched.icon_url,
+        packages=matched.packages,
+        rental_types=card.rental_types,
+        rate_source=matched.rate_source,
+        fare_from=fare_from,
+        siblings=[m for m in (matched.models or []) if m.id != model.id],
+        self_drive_enabled=bool(settings["enabled"]),
+        self_drive=self_drive,
     )
 
 
@@ -702,7 +1114,7 @@ _TRIP_TYPE_META: dict[str, tuple[str, str, str]] = {
     # allowance and night halt included), so the customer buys days, not a
     # route: pickup plus when the rental ends.
     "DAILY": (
-        "Cab Rent",
+        "Cab Rent (With Driver)",
         "Daily rental with driver — 12h / 100km per day",
         "CalendarClock",
     ),
@@ -813,6 +1225,7 @@ async def _package_fares(
     distance_km: float,
     trip_type: str,
     days: int,
+    pickup_datetime: Optional[datetime] = None,
 ) -> List[PackageFareItem]:
     """Every class on the card, priced for this search as a package.
 
@@ -821,9 +1234,14 @@ async def _package_fares(
     against them. Nothing here is a made-up figure: each row is
     ``calculate_rental_fare``'s answer for that class.
     """
+    from app.modules.booking.services.fare import is_night_trip
     from app.modules.booking.services.rental_booking import load_rate_card
     from app.modules.booking.services.rental_rates import calculate_rental_fare
 
+    # Same rule as the booking quote: a package is judged on its pickup instant.
+    night_pickup = bool(
+        pickup_datetime and is_night_trip(pickup_datetime, pickup_datetime)
+    )
     by_class, source = await load_rate_card(db, city_id)
     if not by_class:
         return []
@@ -832,7 +1250,8 @@ async def _package_fares(
         (
             await db.execute(
                 text(
-                    "SELECT id, category_name, seating_capacity "
+                    "SELECT id, category_name, seating_capacity, "
+                    "image_url, icon_url "
                     "FROM vehicle_categories WHERE is_active = TRUE"
                 )
             )
@@ -861,6 +1280,7 @@ async def _package_fares(
             hours=0,
             km=distance_km,
             days=max(1, days or 1),
+            night_pickup=night_pickup,
         )
         category = category_by_id[int(category_id)]
         items.append(
@@ -872,6 +1292,8 @@ async def _package_fares(
                 or category.get("seating_capacity"),
                 vehicle_category_id=int(category_id),
                 category_name=category["category_name"],
+                image_url=category.get("image_url"),
+                icon_url=category.get("icon_url"),
                 rental_type=rental_type,
                 included_hours=quote.package_hours,
                 included_km=quote.package_km,
@@ -885,6 +1307,8 @@ async def _package_fares(
                 extra_km_charge=quote.extra_km_charge,
                 driver_allowance=quote.driver_allowance,
                 midnight_charge=quote.midnight_charge,
+                night_charge=quote.night_charge,
+                is_night=night_pickup,
                 total=quote.total,
                 rate_source=source.get(vehicle_class, "PLATFORM"),
                 toll_included=quote.toll_included,
@@ -964,6 +1388,7 @@ async def check_public_trip(body: TripCheckIn, db: AsyncSession = Depends(get_db
         pickup_datetime=_dt(body.pickup_datetime),
         return_datetime=_dt(body.return_datetime),
         fallback_distance_km=body.distance_km,
+        return_to_pickup=body.return_to_pickup,
     )
     return {"success": True, "message": "Trip checked.", "data": result.as_dict()}
 
@@ -1056,6 +1481,12 @@ async def get_fare_estimate(
     categories = result.fetchall()
 
     items: List[FareBreakdownItem] = []
+    # A one-way trip has no return time, but the booking engine prices it with
+    # `end_dt = return_datetime or pickup_datetime` (see quote_cab_trip), so a
+    # late pickup is a night trip and carries the night charge. Quoting with
+    # end_dt=None here made the estimate disagree with the price the booking
+    # actually charges, so it now uses the same fallback.
+    night_end_dt = end_dt or start_dt
     for cat in categories:
         rule = await DefaultPricingService.get_effective_rule(
             db, city_id, cat.id, trip_type, for_date=estimate_day
@@ -1067,7 +1498,7 @@ async def get_fare_estimate(
             rule=rule,
             actual_distance_km=distance_km,
             start_dt=start_dt,
-            end_dt=end_dt,
+            end_dt=night_end_dt,
             trip_type=trip_type,
             trip_days=days,
         )
@@ -1101,6 +1532,7 @@ async def get_fare_estimate(
         distance_km=distance_km,
         trip_type=trip_type,
         days=rental_days,
+        pickup_datetime=start_dt,
     )
 
     return FareEstimateOut(
@@ -1307,6 +1739,23 @@ async def create_cab_booking(
 
         days = body.days or rental_days_from(pickup_dt, return_dt)
 
+    # A taxi package is a fixed, pre-published product: it owns its route,
+    # distance, day count and possibly a negotiated per-vehicle price. Load it
+    # before the trip guard because a package has no customer-entered return
+    # date — the guard would otherwise reject the very product being sold.
+    taxi_package = None
+    if body.taxi_package_slug:
+        from app.modules.admin.taxi_package_service import (
+            active_package_by_slug,
+            package_vehicle_override,
+        )
+
+        taxi_package = await active_package_by_slug(db, body.taxi_package_slug)
+        if taxi_package is None:
+            raise HTTPException(
+                status_code=400, detail="That taxi package is not available."
+            )
+
     # ── Does the booking type match the places? ────────────────────────────
     # The page runs this same check before it lets a card be clicked, but the
     # browser's answer is not authority: a hand-built POST could still send a
@@ -1340,8 +1789,12 @@ async def create_cab_booking(
         pickup_datetime=pickup_dt,
         return_datetime=return_dt,
         fallback_distance_km=body.estimated_distance_km,
+        return_to_pickup=body.return_to_pickup,
     )
-    if trip_check.errors:
+    # A package's route is validated when it is published and its billed
+    # kilometres come from the product, so a "no return date" verdict does not
+    # apply to it. Everything else is still refused.
+    if trip_check.errors and taxi_package is None:
         raise HTTPException(status_code=400, detail=" ".join(trip_check.errors))
 
     # ── Server-side price of the trip ──────────────────────────────────────
@@ -1363,6 +1816,10 @@ async def create_cab_booking(
     # price exists, so an unstated mode on a Cab Rent booking means package.
     default_mode = "PACKAGE" if (body.trip_type or "").upper() == "DAILY" else "PER_KM"
     pricing_mode = (body.pricing_mode or default_mode).upper()
+    # Naming a package is itself a statement that the booking is that fixed
+    # product, even if an older client forgot pricing_mode.
+    if taxi_package is not None:
+        pricing_mode = "PACKAGE"
     if pricing_mode not in {"PACKAGE", "PER_KM"}:
         raise HTTPException(status_code=400, detail="Unknown pricing mode.")
 
@@ -1391,14 +1848,38 @@ async def create_cab_booking(
             raise HTTPException(
                 status_code=400, detail="Choose a vehicle for a package booking."
             )
+
+        # The package owns its billed kilometres and day count, and may carry
+        # a negotiated per-vehicle price. The quote uses the product's distance
+        # rather than a fresh measurement, matching what its page showed.
+        package_days = (
+            max(1, int(taxi_package["days"]))
+            if taxi_package
+            else max(1, body.days or days or 1)
+        )
+        package_km = (
+            Decimal(str(taxi_package["package_km"]))
+            if taxi_package
+            else (
+                Decimal(str(trip_check.distance_km))
+                if trip_check.distance_km
+                else Decimal(str(body.km or body.estimated_distance_km or 0))
+            )
+        )
         package_quote = await quote_rental_package(
             db,
             city_id=body.city_id,
             vehicle_class=body.vehicle_class,
-            rental_type=rental_type_for(body.trip_type, days),
+            rental_type=rental_type_for(
+                taxi_package["trip_mode"] if taxi_package else body.trip_type,
+                package_days,
+            ),
             hours=body.hours or 0,
-            km=body.km if body.km is not None else (body.estimated_distance_km or 0),
-            days=max(1, body.days or days or 1),
+            # The server-measured stop chain is the trip's real length, so a
+            # package is billed on the kilometres actually driven rather than
+            # on the browser's figure. It counts twice for a return journey.
+            km=float(package_km),
+            days=package_days,
             pickup_datetime=pickup_dt,
         )
         if package_quote.errors:
@@ -1412,6 +1893,59 @@ async def create_cab_booking(
         distance_km = package_quote.km
         distance_source = "PACKAGE"
         fare_cols = rental_fare_columns(package_quote)
+
+        if taxi_package is not None:
+            linked = (
+                await db.execute(
+                    text(
+                        "SELECT 1 FROM taxi_package_vehicles "
+                        "WHERE package_id = :p AND vehicle_category_id = :c"
+                    ),
+                    {
+                        "p": taxi_package["id"],
+                        "c": int(package_quote.vehicle_category_id),
+                    },
+                )
+            ).scalar()
+            if not linked:
+                raise HTTPException(
+                    status_code=400,
+                    detail="That vehicle is not offered on this taxi package.",
+                )
+            override = await package_vehicle_override(
+                db, int(taxi_package["id"]), int(package_quote.vehicle_category_id)
+            )
+            package_snapshot = {
+                "slug": taxi_package["slug"],
+                "title": taxi_package.get("title"),
+                "origin": taxi_package["origin_label"],
+                "destination": taxi_package["destination_label"],
+                "days": int(taxi_package["days"]),
+                "package_km": str(taxi_package["package_km"]),
+            }
+            fare_cols["rate_snapshot"] = {
+                **(fare_cols.get("rate_snapshot") or {}),
+                "taxi_package": package_snapshot,
+                "custom_price_applied": override is not None,
+            }
+            if override is not None:
+                # A negotiated package price replaces the card total. The money
+                # lands on the package line so the invoice still reads cleanly,
+                # and the snapshot keeps both numbers for a dispute.
+                server_estimated_amount = override
+                fare_cols.update(
+                    {
+                        "pricing_city_id": taxi_package["pricing_city_id"],
+                        "distance_source": "TAXI_PACKAGE",
+                        "billing_distance_km": Decimal(str(taxi_package["package_km"])),
+                        "base_fare_amount": override,
+                        "distance_charge_amount": Decimal("0.00"),
+                        "driver_allowance_amount": Decimal("0.00"),
+                        "night_charge_amount": Decimal("0.00"),
+                        "toll_amount": Decimal("0.00"),
+                        "waiting_charge_amount": Decimal("0.00"),
+                    }
+                )
     else:
         if not body.vehicle_category_id:
             raise HTTPException(status_code=400, detail="Choose a vehicle category.")
@@ -1425,13 +1959,20 @@ async def create_cab_booking(
             pickup_datetime=pickup_dt,
             return_datetime=return_dt,
             fallback_distance_km=(
-                Decimal(str(body.estimated_distance_km))
-                if body.estimated_distance_km
-                else None
+                # The server's own measurement (stops included, return leg
+                # included) outranks the browser's figure.
+                Decimal(str(trip_check.distance_km))
+                if trip_check.distance_km
+                else (
+                    Decimal(str(body.estimated_distance_km))
+                    if body.estimated_distance_km
+                    else None
+                )
             ),
             # A stop is a real leg of the journey, so the server measures it
             # rather than pricing the direct pickup→drop line.
             stops=[s.name for s in body.stops if s.name],
+            return_to_pickup=body.return_to_pickup,
         )
         server_estimated_amount = quote.total
         vehicle_category_id = body.vehicle_category_id
@@ -1439,6 +1980,47 @@ async def create_cab_booking(
         distance_km = quote.distance.km
         distance_source = quote.distance.source
         fare_cols = fare_columns(quote)
+
+    # ── The car the customer picked ──────────────────────────────────────
+    # Pricing is by class, but the listing now names a model. Persist it only
+    # after checking it belongs to the class and category being booked, so a
+    # stale or tampered id cannot attach a Swift Dzire to an MUV order.
+    cab_model_id: Optional[int] = None
+    if body.cab_model_id is not None:
+        model_row = (
+            (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id, vehicle_class, vehicle_category_id, is_active
+                          FROM cab_models
+                         WHERE id = :id
+                        """
+                    ),
+                    {"id": body.cab_model_id},
+                )
+            )
+            .mappings()
+            .first()
+        )
+        if not model_row or not model_row["is_active"]:
+            raise HTTPException(
+                status_code=400,
+                detail="That cab model is not available. Pick another one.",
+            )
+        if body.vehicle_class and model_row["vehicle_class"] != body.vehicle_class:
+            raise HTTPException(
+                status_code=400,
+                detail="The selected cab does not belong to that rate class.",
+            )
+        if model_row["vehicle_category_id"] is not None and int(
+            model_row["vehicle_category_id"]
+        ) != int(vehicle_category_id):
+            raise HTTPException(
+                status_code=400,
+                detail="The selected cab does not belong to that vehicle category.",
+            )
+        cab_model_id = int(model_row["id"])
 
     fe_amount = Decimal(str(body.estimated_amount)) if body.estimated_amount else None
     if fe_amount is not None and abs(fe_amount - server_estimated_amount) > Decimal(
@@ -1582,7 +2164,7 @@ async def create_cab_booking(
             """
         INSERT INTO cab_bookings (
             uuid, master_booking_id, booking_number,
-            trip_type, vehicle_category_id,
+            trip_type, vehicle_category_id, cab_model_id,
             pickup_location, pickup_latitude, pickup_longitude,
             drop_location, drop_latitude, drop_longitude,
             stops, estimated_duration_minutes,
@@ -1594,7 +2176,7 @@ async def create_cab_booking(
             booking_status, created_at
         ) VALUES (
             :uuid, :master_id, :booking_number,
-            :trip_type, :vehicle_category_id,
+            :trip_type, :vehicle_category_id, :cab_model_id,
             :pickup_location, :pickup_lat, :pickup_lng,
             :drop_location, :drop_lat, :drop_lng,
             CAST(:stops AS jsonb), :duration_minutes,
@@ -1614,6 +2196,7 @@ async def create_cab_booking(
             "booking_number": cab_num,
             "trip_type": booking_trip_type,
             "vehicle_category_id": vehicle_category_id,
+            "cab_model_id": cab_model_id,
             "pickup_location": body.pickup_location,
             "pickup_lat": body.pickup_latitude,
             "pickup_lng": body.pickup_longitude,
