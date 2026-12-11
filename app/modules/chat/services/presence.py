@@ -30,17 +30,42 @@ logger = logging.getLogger("waytero.chat.presence")
 _PRESENCE_KEY = "chat:admins_presence"
 PRESENCE_TTL_SECONDS = 90  # must be > the portal's heartbeat interval (30s)
 
+VALID_STATUSES = {"online", "away", "offline"}
+
+
+def normalize_status(status: str | None) -> str:
+    """Presence is an operator action, not a protocol detail: the admin app
+    and the web portal have historically sent ``ONLINE`` / ``OFFLINE`` while
+    the schema says lowercase. Normalising here (and in the schema) means a
+    casing mismatch can no longer silently leave a desk "online" forever."""
+    value = (status or "").strip().lower()
+    return value if value in VALID_STATUSES else "online"
+
 
 async def mark_presence(admin_user_id: str, status: str) -> None:
     """Record (or clear) an admin's online status."""
     try:
         redis = await get_redis()
-        if status == "offline":
+        if normalize_status(status) == "offline":
             await redis.hdel(_PRESENCE_KEY, str(admin_user_id))
         else:
             await redis.hset(_PRESENCE_KEY, str(admin_user_id), str(time.time()))
     except Exception as exc:  # pragma: no cover - Redis down
         logger.warning("chat.presence_unavailable err=%s", exc)
+
+
+async def is_admin_online(admin_user_id: str) -> bool:
+    """Whether this specific admin still has a fresh heartbeat. Used by the
+    app to restore its toggle after a restart instead of guessing."""
+    try:
+        redis = await get_redis()
+        ts = await redis.hget(_PRESENCE_KEY, str(admin_user_id))
+    except Exception as exc:  # pragma: no cover - Redis down
+        logger.warning("chat.presence_unavailable err=%s", exc)
+        return False
+    if ts is None:
+        return False
+    return _ts_fresh(ts, time.time() - PRESENCE_TTL_SECONDS)
 
 
 async def online_admin_ids() -> list[str]:

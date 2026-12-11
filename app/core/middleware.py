@@ -28,6 +28,11 @@ PUBLIC_API_PREFIXES = (
     "/api/v1/auth",  # login, OTP, refresh, forgot/reset password, auth config
     "/api/v1/public",  # CMS, cab/hotel/tour search, blog, legal, leads, coupon validate
     "/api/v1/chat/availability",  # customer-web chat widget (smart routing probe)
+    # The website widget serves visitors without an account too. Every route
+    # under here enforces ownership itself in the service layer: a logged-in
+    # customer by JWT sub, a guest by the guest_key it was created with — so
+    # this opens the door for guests without exposing anyone else's thread.
+    "/api/v1/chat/conversations",
 )
 
 # Non-API paths that must stay open (infra probes, docs in non-prod).

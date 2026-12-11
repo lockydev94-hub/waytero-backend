@@ -62,3 +62,12 @@ class AdminReplyRequest(BaseModel):
 
 class AdminPresenceRequest(BaseModel):
     status: Literal["online", "away", "offline"] = "online"
+
+    @field_validator("status", mode="before")
+    @classmethod
+    def normalize_status(cls, v):
+        # The native app used to send ONLINE/OFFLINE; accept any casing so an
+        # operator can always take their desk offline.
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v

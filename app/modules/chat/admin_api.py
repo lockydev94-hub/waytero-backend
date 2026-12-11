@@ -36,7 +36,11 @@ from app.modules.chat.services import (
     list_conversations,
     send_admin_message,
 )
-from app.modules.chat.services.presence import is_support_online, mark_presence
+from app.modules.chat.services.presence import (
+    is_admin_online,
+    is_support_online,
+    mark_presence,
+)
 
 router = APIRouter()
 
@@ -71,7 +75,23 @@ async def update_presence(
     Offline removes the admin from the online set; online/away refresh
     the heartbeat timestamp."""
     await mark_presence(admin["sub"], body.status)
-    return {"online": await is_support_online()}
+    return {
+        "online": await is_admin_online(admin["sub"]),
+        "desk_online": await is_support_online(),
+        "status": body.status,
+    }
+
+
+@router.get(
+    "/presence",
+    tags=["Chat"],
+    summary="This admin's current chat presence",
+)
+async def read_presence(admin=Depends(require_roles(*SUPPORT_ROLES))):
+    """Lets the app restore its online/offline toggle after a restart. A
+    missing (expired) heartbeat reads as offline."""
+    online = await is_admin_online(admin["sub"])
+    return {"online": online, "status": "online" if online else "offline"}
 
 
 @router.get(

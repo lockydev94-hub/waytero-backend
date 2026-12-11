@@ -321,15 +321,21 @@ async def send_customer_message(
         "subject": conversation.subject,
     }
 
-    # Realtime for the assigned agent's open chat page.
+    # Realtime for every desk with an open thread screen: the assigned agent
+    # gets the frame even if their presence heartbeat lapsed, and threads that
+    # are still WAITING (nobody online when the customer wrote, or the agent
+    # signed out) are pushed to every online admin instead of only refreshing
+    # on the slow poll.
+    online = await online_admin_ids()
+    recipients = set(online)
     if conversation.assigned_admin_id:
+        recipients.add(str(conversation.assigned_admin_id))
+    for admin_id in recipients:
         await manager.send_to_user(
-            conversation.assigned_admin_id,
-            {"event": CHAT_MESSAGE_EVENT, "data": payload},
+            admin_id, {"event": CHAT_MESSAGE_EVENT, "data": payload}
         )
 
     # Fan-out notification to every online admin (drives the reply modal).
-    online = await online_admin_ids()
     if online:
         await dispatch_many(
             db,
@@ -587,6 +593,14 @@ async def send_admin_message(
         await manager.send_to_user(
             conversation.customer_user_id,
             {"event": CHAT_MESSAGE_EVENT, "data": payload},
+        )
+
+    # Keep the other desks' inboxes and open threads current too — the admin
+    # who sent it already invalidates locally, but a colleague watching the
+    # same thread should not have to wait for their poll.
+    for admin_id in await online_admin_ids():
+        await manager.send_to_user(
+            admin_id, {"event": CHAT_MESSAGE_EVENT, "data": payload}
         )
 
     return payload
