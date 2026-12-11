@@ -1457,6 +1457,7 @@ async def close_preview(
     )
     from app.modules.booking import services as advance_service
     from app.modules.booking.services.fare import calculate_fare, trip_days_from
+    from app.modules.booking.services.rental_booking import package_close_amount
     from app.modules.booking.services.settlement_math import (
         compute_close_economics,
         money,
@@ -1482,9 +1483,22 @@ async def close_preview(
 
     odometer_km = Decimal(str(end_km)) - Decimal(str(start))
     gps_km = Decimal(str(cb.gps_distance_km or 0))
-    calculated = None
+    # Same rule as the close endpoint: a package previews at its package price.
+    package_final = package_close_amount(
+        cb.rate_snapshot,
+        distance_km=odometer_km,
+        started_at=cb.trip_started_at,
+        ended_at=_now(),
+        paused_seconds=int(cb.trip_paused_seconds or 0),
+    )
+    calculated = package_final
     rule = None
-    if cb.vehicle_category_id and _mb.city_id and cb.trip_type:
+    if (
+        package_final is None
+        and cb.vehicle_category_id
+        and _mb.city_id
+        and cb.trip_type
+    ):
         rule = await DefaultPricingService.get_effective_rule(
             db, _mb.city_id, cb.vehicle_category_id, cb.trip_type
         )
@@ -1552,6 +1566,9 @@ async def close_preview(
             "gps_distance_km": _money(gps_km),
             "difference_km": _money(abs(odometer_km - gps_km)),
             "estimated_final_amount": _money(econ.final_amount),
+            # The time-of-day surcharge stored on the booking (night pickup and/
+            # or midnight return), so the app can itemise it beside the fare.
+            "night_charge_amount": _money(cb.night_charge_amount),
             "cash_to_collect": _money(balance_due),
             "advance_paid": _money(advance_paid),
             "coupon_discount": _money(coupon_discount),
@@ -1559,7 +1576,11 @@ async def close_preview(
             "gst_enabled": gst_enabled,
             "partner_payout": _money(econ.partner_payout),
             "platform_commission": _money(econ.platform_commission),
-            "pricing_source": rule.get("source") if rule else "BOOKED_ESTIMATE",
+            "pricing_source": (
+                rule.get("source")
+                if rule
+                else ("PACKAGE" if package_final is not None else "BOOKED_ESTIMATE")
+            ),
         },
     )
 
@@ -1665,6 +1686,7 @@ async def close_trip(
     from app.modules.booking.services import payments as payments_service
     from app.modules.booking.services import breakdown as breakdown_service
     from app.modules.booking.services.fare import calculate_fare, trip_days_from
+    from app.modules.booking.services.rental_booking import package_close_amount
     from app.modules.booking.services.settlement_math import (
         commission_snapshot,
         compute_close_economics,
@@ -1727,10 +1749,21 @@ async def close_trip(
     )
 
     # Server-authoritative fare: the driver confirms the odometer, not the price.
+    # A package trip keeps the card price it was sold at, plus any real extra
+    # kilometres/hours — the per-km formula would silently re-price it as a
+    # different product (₹2,055 package closed at ₹1,210).
+    package_final = package_close_amount(
+        cb.rate_snapshot,
+        distance_km=odometer_km,
+        started_at=cb.trip_started_at,
+        ended_at=now,
+        paused_seconds=int(cb.trip_paused_seconds or 0),
+    )
+
     calculated_fare = None
     fare_warning = None
     fare_rule = None
-    if cb.vehicle_category_id and mb.city_id and cb.trip_type:
+    if package_final is None and cb.vehicle_category_id and mb.city_id and cb.trip_type:
         effective = await DefaultPricingService.get_effective_rule(
             db, mb.city_id, cb.vehicle_category_id, cb.trip_type
         )
@@ -1747,7 +1780,9 @@ async def close_trip(
             if calculated_fare <= 0:
                 calculated_fare = None
 
-    if calculated_fare is not None:
+    if package_final is not None:
+        final_dec = money(package_final)
+    elif calculated_fare is not None:
         final_dec = money(calculated_fare)
     else:
         final_dec = money(cb.final_amount or cb.estimated_amount or 0)

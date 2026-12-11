@@ -2061,7 +2061,16 @@ async def partner_close_trip(
     fare_warning = None
     calculated_fare = None
     fare_rule = None
-    if cb.vehicle_category_id and mb.city_id and cb.trip_type:
+    # Package trips are priced by the card, not the per-km formula; the check
+    # below would reject their own honest total as a >50% deviation.
+    from app.modules.booking.services.rental_booking import is_package_booking
+
+    if (
+        not is_package_booking(cb.rate_snapshot)
+        and cb.vehicle_category_id
+        and mb.city_id
+        and cb.trip_type
+    ):
         effective = await DefaultPricingService.get_effective_rule(
             db, mb.city_id, cb.vehicle_category_id, cb.trip_type
         )
@@ -2837,6 +2846,7 @@ async def partner_download_invoice(
         ),
         estimated_amount=float(cb.estimated_amount) if cb.estimated_amount else None,
         final_amount=float(cb.final_amount or 0),
+        night_charge=float(cb.night_charge_amount or 0),
         coupon_discount=coupon_discount,
         advance_paid=advance_paid,
         payment_mode=cb.payment_mode,
