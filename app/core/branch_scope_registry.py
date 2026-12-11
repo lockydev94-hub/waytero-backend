@@ -44,9 +44,7 @@ Kind = Literal["scoped", "global", "super_only"]
 DECLARED: dict[str, Kind] = {
     # ── filtered by branch ──────────────────────────────────────────────────────────────
     "GET /admin/action-counts": "scoped",
-
     "GET /admin/analytics": "scoped",
-
     "GET /admin/bookings": "scoped",
     "GET /admin/bookings/accept-queue": "scoped",
     "GET /admin/bookings/hotel/switch-events": "scoped",
@@ -56,6 +54,10 @@ DECLARED: dict[str, Kind] = {
     "GET /admin/bookings/resources/partners/{partner_id}": "scoped",
     "GET /admin/bookings/resources/vehicles": "scoped",
     "GET /admin/bookings/stats": "scoped",
+    "GET /admin/bookings/cleanup/numbering": "super_only",
+    "POST /admin/bookings/cleanup/numbering/reset": "super_only",
+    "GET /admin/bookings/cleanup/{booking_id}/preview": "scoped",
+    "POST /admin/bookings/cleanup/{booking_id}/delete": "scoped",
     "GET /admin/bookings/{booking_id}": "scoped",
     "GET /admin/bookings/{booking_id}/cab/{cab_id}/coupon-lock": "scoped",
     "GET /admin/bookings/{booking_id}/cab/{cab_id}/download-invoice": "scoped",
@@ -63,24 +65,20 @@ DECLARED: dict[str, Kind] = {
     "GET /admin/bookings/{booking_id}/hotel/{hotel_id}/checkout-preview": "scoped",
     "GET /admin/bookings/{booking_id}/hotel/{hotel_id}/download-invoice": "scoped",
     "GET /admin/bookings/{booking_id}/notes": "scoped",
-
     "GET /admin/cab-ops/breakdown/active": "scoped",
     "GET /admin/cab-ops/breakdown/{cab_booking_id}/available-partners": "scoped",
     "GET /admin/cab-ops/breakdown/{cab_booking_id}/available-vehicles": "scoped",
     "GET /admin/cab-ops/in-trip": "scoped",
     "GET /admin/cab-ops/queue": "scoped",
     "GET /admin/cab-ops/sos-alerts": "scoped",
-
     "GET /admin/capture/callbacks": "scoped",
     "GET /admin/capture/callbacks/stats": "scoped",
     "GET /admin/capture/enquiries": "scoped",
     "GET /admin/capture/enquiries/stats": "scoped",
     "GET /admin/capture/feedback": "scoped",
     "GET /admin/capture/quotations": "scoped",
-
     "GET /admin/chat/conversations": "scoped",
     "GET /admin/chat/conversations/{conversation_id}": "scoped",
-
     "GET /admin/customer-care": "scoped",
     "GET /admin/customer-care/cab-booking/meta": "scoped",
     "GET /admin/customer-care/customer/{customer_id}": "scoped",
@@ -88,46 +86,35 @@ DECLARED: dict[str, Kind] = {
     "GET /admin/customer-care/hotel-booking/meta": "scoped",
     "GET /admin/customer-care/lookup": "scoped",
     "GET /admin/customer-care/stats": "scoped",
-
     "GET /admin/dashboard": "scoped",
     "GET /admin/dashboard/city-performance": "scoped",
     "GET /admin/dashboard/recent-activity": "scoped",
     "GET /admin/dashboard/revenue-trend": "scoped",
-
     "GET /admin/leads/contact-messages": "scoped",
     "GET /admin/leads/contact-messages/stats": "scoped",
     "GET /admin/leads/partner-applications": "scoped",
     "GET /admin/leads/partner-applications/stats": "scoped",
-
     "GET /admin/staff": "scoped",
     "GET /admin/staff/{user_id}": "scoped",
     "GET /admin/staff/{user_id}/documents": "scoped",
-
     "GET /admin/system-summary": "scoped",
-
     "GET /admin/trip-assist/active": "scoped",
     "GET /admin/trip-assist/commission-preview": "scoped",
     "GET /admin/trip-assist/customer-wallet": "scoped",
     "GET /admin/trip-assist/download-invoice": "scoped",
     "GET /admin/trip-assist/lookup": "scoped",
     "GET /admin/trip-assist/pricing": "scoped",
-
     "PATCH /admin/bookings/{booking_id}/cab/{cab_id}/edit": "scoped",
-
     "PATCH /admin/capture/callbacks/{callback_id}": "scoped",
     "PATCH /admin/capture/enquiries/{enquiry_id}": "scoped",
     "PATCH /admin/capture/quotations/{quotation_id}": "scoped",
-
     "PATCH /admin/customer-care/{log_id}": "scoped",
-
     "PATCH /admin/leads/contact-messages/{message_id}/read": "scoped",
     "PATCH /admin/leads/partner-applications/{application_id}": "scoped",
-
     "PATCH /admin/staff/{user_id}": "scoped",
     "PATCH /admin/staff/{user_id}/activate": "scoped",
     "PATCH /admin/staff/{user_id}/profile": "scoped",
     "PATCH /admin/staff/{user_id}/suspend": "scoped",
-
     "POST /admin/bookings/hotel/{reservation_id}/advance-refund": "scoped",
     "POST /admin/bookings/hotel/{reservation_id}/switch": "scoped",
     "POST /admin/bookings/hotel/{reservation_id}/switch/quote": "scoped",
@@ -153,54 +140,41 @@ DECLARED: dict[str, Kind] = {
     "POST /admin/bookings/{booking_id}/hotel/{hotel_id}/settle": "scoped",
     "POST /admin/bookings/{booking_id}/notes": "scoped",
     "POST /admin/bookings/{booking_id}/sync-hotel-payment": "scoped",
-
     "POST /admin/cab-ops/breakdown/{cab_booking_id}/handover": "scoped",
     "POST /admin/cab-ops/breakdown/{cab_booking_id}/report": "scoped",
     "POST /admin/cab-ops/breakdown/{cab_booking_id}/swap-same-partner": "scoped",
     "POST /admin/cab-ops/queue/{cab_booking_id}/reassign": "scoped",
-
     "POST /admin/capture/enquiries/{enquiry_id}/quotation": "scoped",
     "POST /admin/capture/feedback/{feedback_id}/approve": "scoped",
     "POST /admin/capture/feedback/{feedback_id}/reject": "scoped",
-
     "POST /admin/chat/conversations/{conversation_id}/assign": "scoped",
     "POST /admin/chat/conversations/{conversation_id}/close": "scoped",
     "POST /admin/chat/conversations/{conversation_id}/messages": "scoped",
-
     "POST /admin/customer-care": "scoped",
     "POST /admin/customer-care/cab-booking": "scoped",
     "POST /admin/customer-care/cab-booking/quote": "scoped",
     "POST /admin/customer-care/hotel-booking": "scoped",
     "POST /admin/customer-care/hotel-booking/quote": "scoped",
     "POST /admin/customer-care/register-customer": "scoped",
-
     "POST /admin/staff": "scoped",
     "POST /admin/staff/{user_id}/generate-id-card": "scoped",
     "POST /admin/staff/{user_id}/reset-password": "scoped",
     "POST /admin/staff/{user_id}/upload-document": "scoped",
     "POST /admin/staff/{user_id}/upload-photo": "scoped",
-
     "POST /admin/trip-assist/close-trip": "scoped",
     "POST /admin/trip-assist/collect-payment": "scoped",
     "POST /admin/trip-assist/generate-invoice": "scoped",
     "POST /admin/trip-assist/start-trip": "scoped",
     "POST /admin/trip-assist/update-invoice-url": "scoped",
-
     "PUT /admin/customer-care/cab-booking/{cab_booking_id}": "scoped",
     "PUT /admin/customer-care/hotel-booking/{reservation_id}": "scoped",
-
     # ── platform-wide on purpose — nothing to filter ──────────────────────────
     "DELETE /admin/branches/{branch_id}": "global",
-
     "DELETE /auth/admin/mpin": "global",
-
     "GET /admin/branches": "global",
     "GET /admin/branches/{branch_id}": "global",
-
     "GET /admin/cab-ops/breakdown/reasons": "global",
-
     "GET /admin/branch-scope/audit": "global",
-
     # ── settings: one price list, one city register, for the whole platform ──
     # Nothing under /admin/settings carries a branch column, so a read has
     # nothing to filter: the city, category and service pickers behind the
@@ -230,6 +204,19 @@ DECLARED: dict[str, Kind] = {
     "GET /admin/settings/landing-pages/suggestions": "global",
     "GET /admin/settings/landing-pages/{page_id}": "global",
     "GET /admin/settings/landing-pages/{page_id}/preview": "global",
+    "GET /admin/cab-models": "global",
+    "GET /admin/cab-models/rate-classes": "global",
+    # ── self-drive rental (migration 0113) ───────────────────────────────────
+    # The catalogue and its policy are platform-wide; the bookings queue and the
+    # hand-over/return workflow are run by the office, so they are declared
+    # global rather than pretending to be branch-filtered.
+    "GET /admin/self-drive/cars": "global",
+    "GET /admin/self-drive/settings": "global",
+    "GET /admin/self-drive/bookings": "global",
+    "GET /admin/self-drive/bookings/{booking_id}": "global",
+    "GET /admin/self-drive/partners": "global",
+    "GET /admin/self-drive/fleet": "global",
+    "GET /admin/self-drive/vehicles": "global",
     "GET /admin/settings/master/cities": "global",
     "GET /admin/settings/master/places": "global",
     "GET /admin/settings/master/service-types": "global",
@@ -240,15 +227,11 @@ DECLARED: dict[str, Kind] = {
     "GET /admin/settings/notification-templates/{template_id}": "global",
     "GET /admin/settings/pricing-rules": "global",
     "GET /admin/settings/pricing-rules/effective": "global",
-
     "GET /auth/admin/session-config": "global",
     "GET /auth/admin/work-hours": "global",
-
     "PATCH /admin/branches/{branch_id}": "global",
     "POST /admin/branches": "global",
-
     "POST /admin/chat/presence": "global",
-
     "POST /auth/admin/heartbeat": "global",
     "POST /auth/admin/login/otp": "global",
     "POST /auth/admin/login/password": "global",
@@ -258,12 +241,9 @@ DECLARED: dict[str, Kind] = {
     "POST /auth/admin/mpin/verify": "global",
     "POST /auth/admin/send-otp": "global",
     "PUT /auth/admin/idle-lock-minutes": "global",
-
     # ── reviewed: acts on every branch, so the master admin only ──────────────
     "GET /admin/staff-work-hours": "super_only",
-
     "POST /admin/bookings/backfill-hotel-payment-sync": "super_only",
-
     # ── settlement: money across every branch, master admin only ──────────────
     # Per-booking settle, the period statement and its lifecycle reach partners
     # in every branch, and no settlement query filters by branch yet. Claiming
@@ -271,7 +251,6 @@ DECLARED: dict[str, Kind] = {
     # branch's payouts. Until branch-filtered settlement SQL exists, the master
     # admin performs settlement (the owner's rule: the super admin settles).
     "GET /admin/reports/settlements": "super_only",
-
     "GET /admin/settlements": "super_only",
     "GET /admin/settlements/booking": "super_only",
     "GET /admin/settlements/coupon-disbursements": "super_only",
@@ -283,17 +262,14 @@ DECLARED: dict[str, Kind] = {
     "GET /admin/settlements/statements/{settlement_id}": "super_only",
     "GET /admin/settlements/tour/booking": "super_only",
     "GET /admin/settlements/tour/list": "super_only",
-
     "PATCH /admin/settlements/statements/{settlement_id}/status": "super_only",
     "PATCH /admin/settlements/{settlement_id}/mark-paid": "super_only",
     "PATCH /admin/settlements/{settlement_id}/mark-processing": "super_only",
-
     "POST /admin/settlements/disburse-coupon": "super_only",
     "POST /admin/settlements/hotel/settle": "super_only",
     "POST /admin/settlements/settle": "super_only",
     "POST /admin/settlements/statements/generate": "super_only",
     "POST /admin/settlements/tour/settle": "super_only",
-
     # ── settings writes: the master admin's price list and configuration ─────
     # The portal's nav matrix already shows Settings to SUPER_ADMIN alone; these
     # declarations make the API say the same. A pricing rule edited here
@@ -312,10 +288,11 @@ DECLARED: dict[str, Kind] = {
     "DELETE /admin/settings/master/places/{place_id}": "super_only",
     "DELETE /admin/settings/master/service-types/{st_id}": "super_only",
     "DELETE /admin/settings/master/vehicle-categories/{cat_id}": "super_only",
+    "DELETE /admin/cab-models/{model_id}": "super_only",
+    "DELETE /admin/self-drive/cars/{car_id}": "super_only",
     "DELETE /admin/settings/media-library/{public_id:path}": "super_only",
     "DELETE /admin/settings/notification-templates/{template_id}": "super_only",
     "DELETE /admin/settings/pricing-rules/{rule_id}": "super_only",
-
     "PATCH /admin/settings/api-integrations/{integration_id}": "super_only",
     "PATCH /admin/settings/app-versions/{version_id}": "super_only",
     "PATCH /admin/settings/blog/{post_id}": "super_only",
@@ -331,9 +308,21 @@ DECLARED: dict[str, Kind] = {
     "PATCH /admin/settings/master/places/{place_id}": "super_only",
     "PATCH /admin/settings/master/service-types/{st_id}": "super_only",
     "PATCH /admin/settings/master/vehicle-categories/{cat_id}": "super_only",
+    "PATCH /admin/cab-models/{model_id}": "super_only",
+    "PATCH /admin/self-drive/cars/{car_id}": "super_only",
+    "PATCH /admin/self-drive/settings": "super_only",
+    "PATCH /admin/self-drive/fleet/{vehicle_id}": "global",
+    # Self-drive booking workflow — the desk's day-to-day actions.
+    "POST /admin/self-drive/bookings/quote": "global",
+    "POST /admin/self-drive/bookings": "global",
+    "POST /admin/self-drive/bookings/{booking_id}/verify-kyc": "global",
+    "POST /admin/self-drive/bookings/{booking_id}/assign": "global",
+    "POST /admin/self-drive/bookings/{booking_id}/cancel": "global",
+    "POST /admin/self-drive/bookings/{booking_id}/payment": "global",
+    "POST /admin/self-drive/bookings/{booking_id}/close": "global",
+    "POST /admin/self-drive/bookings/{booking_id}/settle": "global",
     "PATCH /admin/settings/notification-templates/{template_id}": "super_only",
     "PATCH /admin/settings/pricing-rules/{rule_id}": "super_only",
-
     "POST /admin/settings/api-integrations": "super_only",
     "POST /admin/settings/app-versions": "super_only",
     "POST /admin/settings/blog": "super_only",
@@ -350,10 +339,11 @@ DECLARED: dict[str, Kind] = {
     "POST /admin/settings/master/places": "super_only",
     "POST /admin/settings/master/service-types": "super_only",
     "POST /admin/settings/master/vehicle-categories": "super_only",
+    "POST /admin/cab-models": "super_only",
+    "POST /admin/self-drive/cars": "super_only",
     "POST /admin/settings/notification-templates": "super_only",
     "POST /admin/settings/pricing-rules": "super_only",
     "POST /admin/settings/upload-media": "super_only",
-
     "PUT /admin/settings/configurations/{key}": "super_only",
 }
 
@@ -366,7 +356,7 @@ def normalise_path(path_template: str) -> str:
     """
     path = path_template
     if path.startswith(API_PREFIX):
-        path = path[len(API_PREFIX):]
+        path = path[len(API_PREFIX) :]
     if len(path) > 1:
         path = path.rstrip("/")
     return path or "/"
@@ -382,7 +372,7 @@ def classify(method: str, path_template: str) -> Optional[Kind]:
 
 def is_admin_surface(path_template: str) -> bool:
     return normalise_path(path_template).startswith(
-        tuple(p[len(API_PREFIX):] for p in ADMIN_SURFACES)
+        tuple(p[len(API_PREFIX) :] for p in ADMIN_SURFACES)
     )
 
 

@@ -21,6 +21,8 @@ from app.modules.admin.branch_api import router as admin_branch_router
 from app.modules.admin.branch_scope_api import router as admin_branch_scope_router
 from app.modules.admin.coupon_api import router as coupon_router
 from app.modules.admin.booking_api import router as admin_booking_router
+from app.modules.admin.booking_cleanup_api import router as admin_booking_cleanup_router
+from app.modules.admin.cab_model_api import router as admin_cab_model_router
 from app.modules.admin.customer_care_api import router as customer_care_router
 from app.modules.admin.partner_support_api import router as partner_support_router
 from app.modules.admin.cab_rental_api import router as cab_rental_router
@@ -65,14 +67,23 @@ from app.modules.admin.account_deletion_api import (
 )
 from app.modules.admin.email_api import router as admin_email_router
 from app.modules.admin.public_cab_api import router as public_cab_router
+from app.modules.admin.self_drive_api import router as admin_self_drive_router
+from app.modules.admin.public_self_drive_api import router as public_self_drive_router
+from app.modules.partner.self_drive_api import router as partner_self_drive_router
 from app.modules.admin.public_hotel_api import router as public_hotel_router
 from app.modules.admin.public_coupon_api import router as public_coupon_router
 from app.modules.admin.offer_api import router as admin_offer_router
 from app.modules.admin.public_offer_api import router as public_offer_router
 from app.modules.admin.cab_route_api import router as admin_cab_route_router
 from app.modules.admin.public_cab_route_api import router as public_cab_route_router
+from app.modules.admin.taxi_package_api import router as admin_taxi_package_router
+from app.modules.admin.public_taxi_package_api import (
+    router as public_taxi_package_router,
+)
 from app.modules.admin.landing_page_api import router as admin_landing_router
 from app.modules.admin.public_landing_api import router as public_landing_router
+from app.modules.destination.admin_api import router as admin_destination_router
+from app.modules.destination.public_api import router as public_destination_router
 from app.modules.admin.public_availability import router as public_availability_router
 from app.modules.tour.api import (
     admin_router as admin_tour_router,
@@ -83,6 +94,7 @@ from app.modules.tour.api import (
 from app.modules.admin.public_leads_api import router as public_leads_router
 from app.modules.admin.leads_api import router as admin_leads_router
 from app.modules.admin.public_capture_api import router as public_capture_router
+from app.modules.admin.public_reviews_api import router as public_reviews_router
 from app.modules.admin.capture_admin_api import router as admin_capture_router
 from app.modules.chat.api import router as chat_router
 from app.modules.chat.admin_api import router as admin_chat_router
@@ -218,7 +230,34 @@ api_router.include_router(
     dependencies=[Depends(require_roles(*SUPER_OR_ADMIN))],
 )
 
+# --- Taxi Packages (fixed-route day/multi-day products, rate-card priced) ---
+api_router.include_router(
+    admin_taxi_package_router,
+    prefix="/admin/taxi-packages",
+    tags=["Taxi Packages"],
+    dependencies=[Depends(require_roles(*SUPER_OR_ADMIN))],
+)
+api_router.include_router(
+    public_taxi_package_router,
+    prefix="/public",
+    tags=["Public Taxi Packages"],
+)
+
 # --- Phase 3 Bookings ---
+# Cleanup is mounted before the bookings router so its literal paths
+# (/cleanup/numbering) are not parsed as a booking id by /{booking_id}.
+api_router.include_router(
+    admin_cab_model_router,
+    prefix="/admin/cab-models",
+    tags=["Admin Cab Models"],
+)
+
+api_router.include_router(
+    admin_booking_cleanup_router,
+    prefix="/admin/bookings/cleanup",
+    tags=["Admin Booking Cleanup"],
+)
+
 api_router.include_router(
     admin_booking_router,
     prefix="/admin/bookings",
@@ -451,6 +490,24 @@ api_router.include_router(public_legal_router, prefix="/public", tags=["Public L
 api_router.include_router(
     public_cab_router, prefix="/public/cab", tags=["Public Cab Search"]
 )
+
+# --- Self-drive car rental (migration 0113) ---
+api_router.include_router(
+    admin_self_drive_router,
+    prefix="/admin/self-drive",
+    tags=["Admin Self-Drive Rental"],
+    dependencies=[Depends(require_roles(*ADMIN_CCO))],
+)
+api_router.include_router(
+    public_self_drive_router,
+    prefix="/public/self-drive",
+    tags=["Public Self-Drive Rental"],
+)
+api_router.include_router(
+    partner_self_drive_router,
+    prefix="/partners",
+    tags=["Partner Self-Drive Rental"],
+)
 api_router.include_router(
     public_hotel_router, prefix="/public/hotel", tags=["Public Hotel Search"]
 )
@@ -460,6 +517,19 @@ api_router.include_router(
 api_router.include_router(public_offer_router, prefix="/public", tags=["Public Offers"])
 api_router.include_router(
     public_cab_route_router, prefix="/public", tags=["Public Cab Routes"]
+)
+
+# --- Destinations (migration 0119, Docs/23_Destination_System) ---
+# Public: destination pages quote the fare engine from the stored distance.
+# Admin: CRUD + the one-click auto-fill (distance, geocode, SEO, links).
+api_router.include_router(
+    public_destination_router, prefix="/public", tags=["Public Destinations"]
+)
+api_router.include_router(
+    admin_destination_router,
+    prefix="/admin/destinations",
+    tags=["Admin Destinations"],
+    dependencies=[Depends(require_roles(*ADMIN_CCO))],
 )
 
 # --- Tour Packages ---
@@ -501,6 +571,13 @@ api_router.include_router(
     prefix="/admin/capture",
     tags=["Admin Capture"],
     dependencies=[Depends(require_roles(*ADMIN_CCO))],
+)
+
+# --- Public reviews ---
+# Approved guest feedback with its real aggregate, read by the structured data
+# on the cab category and car pages.
+api_router.include_router(
+    public_reviews_router, prefix="/public", tags=["Public Reviews"]
 )
 
 # --- Account Deletion (customer website form + admin review) ---
