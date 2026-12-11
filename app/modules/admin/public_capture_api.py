@@ -194,6 +194,23 @@ async def submit_callback_request(
         .mappings()
         .one()
     )
+
+    # Ring every active admin the moment the request lands, the same way a
+    # new booking does. Delivery problems must never fail the request.
+    try:
+        from app.modules.notification.services.booking_notifications import (
+            admin_callback_requested,
+        )
+
+        await admin_callback_requested(
+            db,
+            callback_id=row["id"],
+            mobile=body.mobile,
+            name=body.name.strip() if body.name else None,
+        )
+    except Exception:  # pragma: no cover - never block the customer
+        pass
+
     return success_response(
         "Got it. We'll call you on this number shortly.",
         {"callback_id": row["id"]},

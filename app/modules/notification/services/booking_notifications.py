@@ -40,6 +40,199 @@ ADMIN_USER_TYPES = (
 )
 
 
+# ── Customer lifecycle copy ───────────────────────────────────────────────────
+#
+# Every ops surface (admin portal, partner portal, driver app) converges on the
+# same booking mutation, so the customer-facing message is keyed by the action
+# that fired rather than repeated at each call site. Copy is deliberately
+# static: no fare, driver or ETA is invented here — the app shows the live
+# booking for that.
+CUSTOMER_LIFECYCLE_EVENTS: dict[str, tuple[str, str, str]] = {
+    "PARTNER_ACCEPTED": (
+        "BOOKING_CONFIRMED",
+        "Booking confirmed",
+        "Your cab {ref} is confirmed. We'll assign your driver shortly.",
+    ),
+    "PARTNER_REJECTED": (
+        "BOOKING_UPDATE",
+        "Arranging another partner",
+        "The assigned partner could not take cab {ref}. We're arranging another "
+        "one — no action needed from you.",
+    ),
+    "PARTNER_REASSIGNED": (
+        "BOOKING_UPDATE",
+        "Arranging another partner",
+        "Cab {ref} is being reassigned to another partner. Your booking stays "
+        "active.",
+    ),
+    "RESCHEDULE": (
+        "PICKUP_RESCHEDULED",
+        "Pickup time updated",
+        "The pickup for cab {ref} has been rescheduled. Check the new time in "
+        "the app.",
+    ),
+    "ASSIGN_DRIVER": (
+        "DRIVER_ASSIGNED",
+        "Driver being assigned",
+        "A driver has been assigned to cab {ref}. We'll confirm their details "
+        "once they accept.",
+    ),
+    "DRIVER_ACCEPTED": (
+        "DRIVER_CONFIRMED",
+        "Your driver is confirmed",
+        "Your driver is confirmed for cab {ref}.",
+    ),
+    "DRIVER_DECLINED": (
+        "DRIVER_REASSIGN",
+        "Assigning another driver",
+        "Your driver could not take cab {ref}. We're assigning another driver — "
+        "no action needed from you.",
+    ),
+    "START_TRIP": (
+        "TRIP_STARTED",
+        "Your trip has started",
+        "Cab {ref} has started. Track the trip live in the app.",
+    ),
+    "DRIVER_START_TRIP": (
+        "TRIP_STARTED",
+        "Your trip has started",
+        "Cab {ref} has started. Track the trip live in the app.",
+    ),
+    "DRIVER_PAUSE_TRIP": (
+        "TRIP_PAUSED",
+        "Trip paused",
+        "Your driver has paused cab {ref}. The app still shows your live trip.",
+    ),
+    "DRIVER_RESUME_TRIP": (
+        "TRIP_RESUMED",
+        "Trip resumed",
+        "Cab {ref} is moving again.",
+    ),
+    "DRIVER_AUTO_RESUME_TRIP": (
+        "TRIP_RESUMED",
+        "Trip resumed",
+        "Cab {ref} is moving again.",
+    ),
+    "CLOSE_TRIP": (
+        "TRIP_COMPLETED",
+        "Trip completed",
+        "Cab {ref} is complete. Your fare details and invoice are in the app.",
+    ),
+    "DRIVER_CLOSE_TRIP": (
+        "TRIP_COMPLETED",
+        "Trip completed",
+        "Cab {ref} is complete. Your fare details and invoice are in the app.",
+    ),
+    "COLLECT_PAYMENT": (
+        "PAYMENT_RECORDED",
+        "Payment recorded",
+        "The payment for cab {ref} has been recorded. Check the app for the "
+        "updated balance.",
+    ),
+    "ADMIN_CLOSE_TRIP": (
+        "TRIP_COMPLETED",
+        "Trip completed",
+        "Cab {ref} has been closed by our operations team. Your fare details "
+        "and invoice are in the app.",
+    ),
+    "AMENDED": (
+        "BOOKING_UPDATED",
+        "Booking updated",
+        "Booking {ref} was updated by our team. Open the app to review the new "
+        "details.",
+    ),
+    "PARTNER_STATUS_CHANGE": (
+        "TOUR_UPDATED",
+        "Tour booking updated",
+        "Your tour booking {ref} has been updated. Open the app for details.",
+    ),
+    "DRIVER_START_TOUR": (
+        "TRIP_STARTED",
+        "Your tour has started",
+        "Tour {ref} has started. Have a great trip.",
+    ),
+    "DRIVER_CLOSE_TOUR": (
+        "TRIP_COMPLETED",
+        "Tour completed",
+        "Tour {ref} is complete. Your invoice is in the app.",
+    ),
+    # Hotel lifecycle (partner + admin both converge here).
+    "HOTEL_ACCEPTED": (
+        "HOTEL_CONFIRMED",
+        "Stay confirmed",
+        "Your stay {ref} is confirmed by the hotel.",
+    ),
+    "HOTEL_CONFIRMED": (
+        "HOTEL_CONFIRMED",
+        "Stay confirmed",
+        "Your stay {ref} is confirmed.",
+    ),
+    "HOTEL_REJECTED": (
+        "HOTEL_REJECTED",
+        "Hotel could not confirm",
+        "The hotel could not confirm stay {ref}. Our team is finding you an "
+        "alternative.",
+    ),
+    "HOTEL_CHECKED_IN": (
+        "HOTEL_CHECKED_IN",
+        "Checked in",
+        "You're checked in for stay {ref}. Have a good stay.",
+    ),
+    "HOTEL_CHECKED_OUT": (
+        "HOTEL_CHECKED_OUT",
+        "Checked out",
+        "You've checked out of stay {ref}. Your final bill is in the app.",
+    ),
+    "HOTEL_COMPLETED": (
+        "HOTEL_COMPLETED",
+        "Stay completed",
+        "Stay {ref} is complete. Thank you for booking with WayTero.",
+    ),
+    "HOTEL_CANCELLED": (
+        "HOTEL_CANCELLED",
+        "Stay cancelled",
+        "Stay {ref} has been cancelled. Any refund is credited to your wallet.",
+    ),
+    "HOTEL_NO_SHOW": (
+        "HOTEL_CANCELLED",
+        "Stay marked no-show",
+        "Stay {ref} has been marked as a no-show. Contact support if this is "
+        "not right.",
+    ),
+    "HOTEL_SWITCH_CREATED": (
+        "HOTEL_CHANGED",
+        "Hotel changed",
+        "Your booking {ref} has been moved to another hotel. Open the app for "
+        "the new details.",
+    ),
+    "HOTEL_CHARGES_ADDED": (
+        "HOTEL_CHARGES",
+        "Extra charges added",
+        "Extra charges have been added to stay {ref}. Review them in the app.",
+    ),
+    "HOTEL_ADVANCE_RECEIVED": (
+        "PAYMENT_RECORDED",
+        "Advance received",
+        "Your advance for stay {ref} has been recorded.",
+    ),
+    "HOTEL_PAYMENT_COLLECTED": (
+        "PAYMENT_RECORDED",
+        "Payment recorded",
+        "Your payment for stay {ref} has been recorded.",
+    ),
+    "HOTEL_ADVANCE_REFUNDED": (
+        "PAYMENT_RECORDED",
+        "Refund processed",
+        "Your refund for stay {ref} has been processed.",
+    ),
+    "HOTEL_INVOICE_GENERATED": (
+        "HOTEL_INVOICE",
+        "Invoice ready",
+        "The invoice for stay {ref} is ready in the app.",
+    ),
+}
+
+
 async def _partner_user_id(db: AsyncSession, partner_id: int) -> Optional[UUID]:
     row = (
         await db.execute(select(Partner.user_id).where(Partner.id == partner_id))
@@ -133,6 +326,50 @@ async def admin_booking_requested(
         logger.warning(
             "booking_notify.admin_dispatch_failed event=ADMIN_BOOKING_REQUESTED err=%s",
             exc,
+        )
+
+
+async def admin_callback_requested(
+    db: AsyncSession,
+    *,
+    callback_id: int,
+    mobile: str,
+    name: str | None = None,
+    source: str | None = None,
+) -> None:
+    """
+    Someone asked us to call them back (website "Request a Callback").
+    Fan out to every active admin exactly like a new booking, so the ops
+    app rings and the callback queue badge moves without a refresh.
+
+    Same durable-inbox + WS + FCM path as ADMIN_BOOKING_REQUESTED; the
+    callback itself is never blocked by a delivery failure.
+    """
+    try:
+        admin_ids = await _admin_user_ids(db)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("callback_notify.admin_lookup_failed err=%s", exc)
+        return
+    if not admin_ids:
+        return
+    who = (name or "A website visitor").strip()
+    try:
+        await dispatch_many(
+            db,
+            user_ids=admin_ids,
+            event_type="CALLBACK_REQUESTED",
+            title="Callback requested",
+            body=f"{who} ({mobile}) asked us to call back.",
+            data={
+                "callback_id": callback_id,
+                "mobile": mobile,
+                "name": name or "",
+                "source": source or "WEBSITE",
+            },
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning(
+            "callback_notify.dispatch_failed event=CALLBACK_REQUESTED err=%s", exc
         )
 
 
@@ -319,6 +556,140 @@ async def partner_responded(
         reason_code,
         reason_label,
     )
+
+
+# ── Customer lifecycle notifications (admin / partner / driver actions) ──
+
+
+def customer_lifecycle_message(
+    action: str,
+    reference: str,
+    *,
+    driver_name: str | None = None,
+    driver_mobile: str | None = None,
+    vehicle: str | None = None,
+) -> tuple[str, str, str] | None:
+    """Title/body for a customer, or None when the action is internal.
+
+    Kept pure so the copy is pinned by a unit test and no call site can invent
+    a different message for the same event.
+    """
+    spec = CUSTOMER_LIFECYCLE_EVENTS.get(action.upper())
+    if spec is None:
+        return None
+    event_type, title, template = spec
+    body = template.format(ref=reference)
+    # Only the driver-accepted event knows the person who will actually drive.
+    if action.upper() == "DRIVER_ACCEPTED":
+        who = driver_name or "Your driver"
+        parts = [who]
+        if vehicle:
+            parts.append(vehicle)
+        body = f"{body} {' · '.join(parts)}"
+        if driver_mobile:
+            body += f" · {driver_mobile}"
+    return event_type, title, body
+
+
+async def _live_driver_details(
+    db: AsyncSession, master_booking_id: int
+) -> Optional[tuple[str | None, str | None, str | None]]:
+    """Driver name, mobile and vehicle currently assigned to the booking."""
+    from sqlalchemy import text
+
+    row = (
+        await db.execute(
+            text(
+                "SELECT d.full_name, d.mobile, v.registration_number "
+                "FROM cab_booking_assignments a "
+                "JOIN cab_bookings cb ON cb.id = a.cab_booking_id "
+                "LEFT JOIN drivers d ON d.id = a.driver_id "
+                "LEFT JOIN vehicles v ON v.id = a.vehicle_id "
+                "WHERE cb.master_booking_id = :mbid AND a.closed_at IS NULL "
+                "ORDER BY a.id DESC LIMIT 1"
+            ),
+            {"mbid": master_booking_id},
+        )
+    ).first()
+    if row is None:
+        return None
+    return row[0], row[1], row[2]
+
+
+async def _master_booking_number(
+    db: AsyncSession, master_booking_id: int
+) -> Optional[str]:
+    from sqlalchemy import text
+
+    return (
+        await db.execute(
+            text("SELECT booking_number FROM master_bookings WHERE id = :id"),
+            {"id": master_booking_id},
+        )
+    ).scalar_one_or_none()
+
+
+async def customer_lifecycle_notice(
+    db: AsyncSession,
+    *,
+    service_type: str,
+    master_booking_id: int,
+    service_id: int,
+    booking_number: str,
+    action: str,
+) -> None:
+    """Push the customer-facing side of an ops action.
+
+    Called at the end of `notify_booking_updated` / `notify_hotel_booking_updated`,
+    which every admin, partner and driver mutation already runs. A durable inbox
+    row is written and FCM pushes to the customer's registered devices; an
+    action with no customer-facing meaning is a no-op.
+    """
+    details = None
+    if action.upper() == "DRIVER_ACCEPTED":
+        try:
+            details = await _live_driver_details(db, master_booking_id)
+        except Exception:  # pragma: no cover - copy still works without it
+            details = None
+    message = customer_lifecycle_message(
+        action,
+        booking_number,
+        driver_name=details[0] if details else None,
+        driver_mobile=details[1] if details else None,
+        vehicle=details[2] if details else None,
+    )
+    if message is None:
+        return
+    uid = await _customer_user_id(db, master_booking_id)
+    if uid is None:
+        return
+    event_type, title, body = message
+    trip_number = await _master_booking_number(db, master_booking_id)
+    try:
+        await dispatch(
+            db,
+            user_id=uid,
+            event_type=event_type,
+            title=title,
+            body=body,
+            data={
+                "master_booking_id": master_booking_id,
+                "service_type": service_type,
+                "service_id": service_id,
+                "action": action,
+                "booking_number": booking_number,
+                "trip_number": trip_number or booking_number,
+            },
+            booking_id=master_booking_id,
+        )
+    except Exception as exc:  # pragma: no cover - never block the action
+        logger.warning(
+            "customer_notify.failed mb=%s svc=%s action=%s err=%s",
+            master_booking_id,
+            service_type,
+            action,
+            exc,
+        )
 
 
 # ── Breakdown / swap notifications (Spec: Cab Breakdown → Vehicle Swap) ──
@@ -583,6 +954,25 @@ async def notify_booking_updated(
             "booking_notify.updated_fanout_failed mb=%s svc=%s err=%s",
             master_booking_id,
             service_type,
+            exc,
+        )
+
+    # The customer gets a durable inbox row + push for the actions that matter
+    # to them — the ops apps above only need the realtime refresh.
+    try:
+        await customer_lifecycle_notice(
+            db,
+            service_type=service_type,
+            master_booking_id=master_booking_id,
+            service_id=service_id,
+            booking_number=booking_number,
+            action=action,
+        )
+    except Exception as exc:  # pragma: no cover
+        logger.warning(
+            "booking_notify.customer_lifecycle_failed mb=%s action=%s err=%s",
+            master_booking_id,
+            action,
             exc,
         )
 
@@ -861,5 +1251,24 @@ async def notify_hotel_booking_updated(
             "booking_notify.hotel_updated_fanout_failed mb=%s res=%s err=%s",
             master_booking_id,
             reservation_id,
+            exc,
+        )
+
+    # Durable inbox row + push for the customer on every guest-facing hotel
+    # status change (confirm, check-in, checkout, cancel, switch, payment…).
+    try:
+        await customer_lifecycle_notice(
+            db,
+            service_type="HOTEL",
+            master_booking_id=master_booking_id,
+            service_id=reservation_id,
+            booking_number=reservation_number,
+            action=action,
+        )
+    except Exception as exc:  # pragma: no cover
+        logger.warning(
+            "booking_notify.hotel_customer_lifecycle_failed mb=%s action=%s " "err=%s",
+            master_booking_id,
+            action,
             exc,
         )

@@ -17,6 +17,9 @@
 from __future__ import annotations
 
 import logging
+from datetime import date, datetime, time
+from decimal import Decimal
+from enum import Enum
 from typing import Any, Iterable
 from uuid import UUID
 
@@ -38,10 +41,18 @@ logger = logging.getLogger("waytero.notifications")
 # These events put a live job in front of the partner and must behave like an
 # incoming call: data-only FCM at high priority so the app's own full-screen,
 # ringing channel is used instead of a system-drawn banner.
+# These events are delivered as data-only, high-priority FCM messages so the
+# receiving app can ring/vibrate itself instead of showing a silent banner.
+# The ops app treats a callback request exactly like an incoming booking.
 INCOMING_BOOKING_EVENTS = {
+    # A website booking waiting for acceptance is the desk's incoming call.
+    # The admin-portal web app does not consume FCM (it rides the WS), so this
+    # only affects the native ops app, which rings its own channel.
+    "ADMIN_BOOKING_REQUESTED",
     "PARTNER_ASSIGNMENT_REQUESTED",
     "PARTNER_HOTEL_BOOKING_REQUESTED",
     "PARTNER_TOUR_BOOKING_REQUESTED",
+    "CALLBACK_REQUESTED",
 }
 
 
@@ -81,6 +92,37 @@ def _resolve_user_id(value: UUID | str) -> UUID:
     return UUID(str(value))
 
 
+def _json_safe(value: Any) -> Any:
+    """Make a notification payload safe for the JSONB outbox column.
+
+    Callers hand over whatever the pricing or booking layer produced —
+    ``Decimal`` for money, datetimes for timestamps, UUIDs for ids. asyncpg's
+    JSON encoder rejects those, and because the outbox insert runs inside the
+    request's transaction, that used to abort the whole action: a desk booking
+    was created and then the confirmation write raised
+    ``TypeError: Object of type Decimal is not JSON serializable``, rolling the
+    booking back with a 500.
+
+    Normalising once, here, means no caller can poison the outbox again. Money
+    becomes a float for display payloads; timestamps and ids become strings.
+    """
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (datetime, date, time)):
+        return value.isoformat()
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, Enum):
+        return _json_safe(value.value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
 async def dispatch(
     db: AsyncSession,
     *,
@@ -98,7 +140,7 @@ async def dispatch(
     references or to verify the delivery channel that succeeded.
     """
     uid = _resolve_user_id(user_id)
-    safe_data = data or {}
+    safe_data = _json_safe(data or {})
 
     # 1. Outbox row — source of truth.
     outbox = NotificationOutbox(
