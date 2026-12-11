@@ -52,15 +52,19 @@ async def public_review_summary(
     ),
     vehicle_category_id: Optional[int] = Query(None, gt=0),
     cab_model_id: Optional[int] = Query(None, gt=0),
+    tour_package_id: Optional[int] = Query(None, gt=0),
+    hotel_id: Optional[int] = Query(None, gt=0),
     city_id: Optional[int] = Query(None, gt=0),
     limit: int = Query(5, ge=1, le=20),
     db: AsyncSession = Depends(get_db),
 ):
-    """Approved reviews for a service, a cab category or one car model.
+    """Approved reviews for a service, a cab category, one car model, a tour
+    package or one hotel.
 
     Nothing is returned when the database has no approved review for the
     requested subject — callers must treat an empty list as "no data", never
-    as a zero-rating to publish.
+    as a zero-rating to publish. Ratings therefore reach a page only after a
+    real guest has rated a real trip and an admin approved the feedback.
     """
     where = [
         "br.status = 'APPROVED'",
@@ -104,6 +108,26 @@ async def public_review_summary(
             )
             params["cab_model_id"] = cab_model_id
         where.append("EXISTS (" + " ".join(cab_line) + ")")
+
+    if tour_package_id:
+        where.append(
+            "EXISTS (SELECT 1 FROM booking_services bs "
+            "JOIN tour_bookings tb ON tb.id = bs.service_reference_id "
+            "WHERE bs.master_booking_id = mb.id "
+            "AND bs.service_type = 'TOUR' "
+            "AND tb.package_id = :tour_package_id)"
+        )
+        params["tour_package_id"] = tour_package_id
+
+    if hotel_id:
+        # hotel_reservations carries master_booking_id directly (the legacy
+        # hotel_bookings table was dropped in migration 0038).
+        where.append(
+            "EXISTS (SELECT 1 FROM hotel_reservations hr "
+            "WHERE hr.master_booking_id = mb.id "
+            "AND hr.hotel_id = :hotel_id)"
+        )
+        params["hotel_id"] = hotel_id
 
     sql = f"""
         SELECT br.rating, br.review, br.source, br.guest_name,
