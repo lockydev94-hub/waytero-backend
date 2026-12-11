@@ -222,6 +222,9 @@ def generate_invoice_pdf(
     payment_mode: str | None,
     payment_collected_by: str | None,
     platform_commission: float | None,
+    # Time-of-day surcharge already inside final_amount (night pickup and/or a
+    # midnight return). Shown as an "of which" line, never added again.
+    night_charge: float | None = None,
     # GST / Tax Invoice (migration 0024)
     is_tax_invoice: bool = False,
     gst_rate: float = 0.0,
@@ -245,6 +248,7 @@ def generate_invoice_pdf(
     # and collect endpoints used, so the PDF cannot disagree with the ledger.
     estimated_amount = money(estimated_amount) if estimated_amount else None
     final_amount = money(final_amount)
+    night_charge = money(night_charge) if night_charge else None
     coupon_discount = money(coupon_discount)
     advance_paid = money(advance_paid)
     gst_rate = money(gst_rate)
@@ -366,7 +370,10 @@ def generate_invoice_pdf(
     )
     if business_legal_name:
         header_left_content.append(_p(business_legal_name, _ps("bln", 7.5, GREY_600)))
-    if business_gst_number:
+    # A non-tax receipt carries no GST identity: the platform may have the
+    # tax switch off entirely, and printing a GSTIN would still put the tax
+    # in front of the customer.
+    if business_gst_number and is_tax_invoice:
         header_left_content.append(
             _p(f"GSTIN: <b>{business_gst_number}</b>", _ps("gst2", 7.5, GREY_600))
         )
@@ -583,6 +590,22 @@ def generate_invoice_pdf(
             ]
         )
 
+    # Informational split of the fare above: the night surcharge is already in
+    # Trip Fare / Fare Adjustment, so this row must never be summed with it.
+    if night_charge and night_charge > 0:
+        fare_rows.append(
+            [
+                Paragraph(
+                    "&nbsp;&nbsp;of which: Night pickup charge",
+                    _ps("fn", 8, GREY_600),
+                ),
+                Paragraph(
+                    f"Rs. {night_charge:,.2f}",
+                    _ps("fnv", 8, GREY_600, align=TA_RIGHT),
+                ),
+            ]
+        )
+
     if coupon_discount > 0:
         fare_rows.append(
             [
@@ -743,20 +766,13 @@ def generate_invoice_pdf(
                 _ps("taxnote", 7.5, BRAND_MAIN, align=TA_CENTER),
             )
         )
-    if business_gst_number:
+    # GSTIN and the tax-invoice footer only belong on a real tax invoice.
+    if business_gst_number and is_tax_invoice:
         thank_you_block.append(Spacer(1, 1.5 * mm))
         thank_you_block.append(
             _p(
                 f"Platform GSTIN: <b>{business_gst_number}</b>",
                 _ps("gstf", 7, GREY_600, align=TA_CENTER),
-            )
-        )
-    if not is_tax_invoice:
-        thank_you_block.append(Spacer(1, 1.5 * mm))
-        thank_you_block.append(
-            _p(
-                "Non-tax receipt — GST not applicable on this booking.",
-                _ps("nontax", 7, GREY_600, align=TA_CENTER),
             )
         )
 
@@ -932,10 +948,7 @@ def generate_advance_receipt_pdf(
     )
     if business_legal_name:
         header_left.append(_p(business_legal_name, _ps("bln", 7.5, GREY_600)))
-    if business_gst_number:
-        header_left.append(
-            _p(f"GSTIN: <b>{business_gst_number}</b>", _ps("gst2", 7.5, GREY_600))
-        )
+    # An advance receipt is not a tax document; no GSTIN here.
     if business_registered_address:
         header_left.append(_p(business_registered_address, _ps("adr", 7, GREY_600)))
 
@@ -1203,8 +1216,8 @@ def generate_advance_receipt_pdf(
 
     story.append(
         _p(
-            "<b>This is an advance receipt, not a tax invoice.</b> The balance is payable "
-            "at trip end, when a GST tax invoice will be issued for the full trip fare.",
+            "<b>This is an advance receipt.</b> The balance is payable at trip "
+            "end, when the final invoice will be issued for the full trip fare.",
             _ps("disc", 8, BRAND_DARK, align=TA_CENTER),
         )
     )
@@ -1420,7 +1433,10 @@ def generate_hotel_invoice_pdf(
     )
     if business_legal_name:
         header_left_content.append(_p(business_legal_name, _ps("bln", 7.5, GREY_600)))
-    if business_gst_number:
+    # A non-tax receipt carries no GST identity: the platform may have the
+    # tax switch off entirely, and printing a GSTIN would still put the tax
+    # in front of the customer.
+    if business_gst_number and is_tax_invoice:
         header_left_content.append(
             _p(f"GSTIN: <b>{business_gst_number}</b>", _ps("gst2", 7.5, GREY_600))
         )
@@ -1830,20 +1846,13 @@ def generate_hotel_invoice_pdf(
                 _ps("taxnote", 7.5, BRAND_MAIN, align=TA_CENTER),
             )
         )
-    if business_gst_number:
+    # GSTIN and the tax-invoice footer only belong on a real tax invoice.
+    if business_gst_number and is_tax_invoice:
         thank_you_block.append(Spacer(1, 1.5 * mm))
         thank_you_block.append(
             _p(
                 f"Platform GSTIN: <b>{business_gst_number}</b>",
                 _ps("gstf", 7, GREY_600, align=TA_CENTER),
-            )
-        )
-    if not is_tax_invoice:
-        thank_you_block.append(Spacer(1, 1.5 * mm))
-        thank_you_block.append(
-            _p(
-                "Non-tax receipt — GST not applicable on this booking.",
-                _ps("nontax", 7, GREY_600, align=TA_CENTER),
             )
         )
     if hotel_address:

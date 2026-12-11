@@ -223,16 +223,12 @@ class _BrandedDoc:
 
         canvas.setFont("Helvetica", 7.2)
         canvas.setFillColor(colors.HexColor("#cbd5e1"))
+        # A booking confirmation is not a tax document; no GSTIN here.
         identity = " | ".join(
             filter(
                 None,
                 [
                     self.business_legal_name,
-                    (
-                        f"GSTIN {self.business_gst_number}"
-                        if self.business_gst_number
-                        else ""
-                    ),
                 ],
             )
         )

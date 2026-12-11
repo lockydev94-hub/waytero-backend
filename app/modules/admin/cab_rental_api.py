@@ -20,7 +20,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
@@ -103,6 +103,10 @@ class RateCardUpdate(BaseModel):
     extra_km_rate: Optional[Decimal] = Field(None, ge=0)
     driver_allowance: Optional[Decimal] = Field(None, ge=0)
     midnight_return_charge: Optional[Decimal] = Field(None, ge=0)
+    # Night-duty surcharge for this card line (late pickup), in the same
+    # FIXED / PERCENTAGE / PER_KM vocabulary as the per-km rules.
+    night_charge: Optional[Decimal] = Field(None, ge=0)
+    night_charge_type: Optional[Literal["FIXED", "PERCENTAGE", "PER_KM"]] = None
     vehicle_category_id: Optional[int] = Field(None, gt=0)
     is_active: Optional[bool] = None
 
@@ -125,6 +129,7 @@ def _side(q) -> dict:
         "extra_km_charge": str(_money(q.extra_km_charge)),
         "driver_allowance": str(_money(q.driver_allowance)),
         "midnight_charge": str(_money(q.midnight_charge)),
+        "night_charge": str(_money(q.night_charge)),
         "total": str(_money(q.total)),
         "toll_included": q.toll_included,
         "parking_included": q.parking_included,
@@ -161,6 +166,11 @@ def _lines(quote: RentalPackageQuote) -> list[dict]:
             _money(app.driver_allowance),
         ),
         (
+            "Night pickup",
+            _money(std.night_charge),
+            _money(app.night_charge),
+        ),
+        (
             "Midnight return",
             _money(std.midnight_charge),
             _money(app.midnight_charge),
@@ -191,6 +201,7 @@ def _quote_out(quote: RentalPackageQuote) -> dict:
         "km": str(quote.km),
         "days": quote.days,
         "returned_after_midnight": quote.returned_after_midnight,
+        "night_pickup": quote.night_pickup,
         "package": {
             "included_hours": quote.applied.package_hours,
             "included_km": quote.applied.package_km,
@@ -287,6 +298,8 @@ async def cab_rate_card(
                     "midnight_return_charge": str(
                         _money(row["midnight_return_charge"])
                     ),
+                    "night_charge": str(_money(row.get("night_charge"))),
+                    "night_charge_type": row.get("night_charge_type") or "FIXED",
                     "toll_included": row["toll_included"],
                     "parking_included": row["parking_included"],
                     "night_halt_included": row["night_halt_included"],

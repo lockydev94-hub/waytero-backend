@@ -577,6 +577,29 @@ async def admin_start_trip(
     )
     # get_db auto-commits on success.
 
+    # Tell the customer (and the partner/admin pages) the trip is under way;
+    # starting on the driver's behalf must not leave their app on "driver
+    # assigned".
+    try:
+        from app.modules.notification.services.booking_notifications import (
+            notify_booking_updated,
+        )
+
+        await notify_booking_updated(
+            db,
+            service_type="CAB",
+            master_booking_id=mb.id,
+            service_id=cb.id,
+            booking_number=cb.booking_number,
+            service_status=cb.booking_status,
+            action="START_TRIP",
+            partner_ids=(
+                [active_assign.partner_id] if active_assign is not None else None
+            ),
+        )
+    except Exception:  # pragma: no cover - notification never blocks the trip
+        pass
+
     return {
         "success": True,
         "message": "Trip started successfully by admin.",
@@ -673,7 +696,19 @@ async def admin_close_trip(
     fare_warning = None
     calculated_fare = None
     fare_rule = None
-    if cb.vehicle_category_id and mb.city_id and cb.trip_type:
+    # A package trip was sold as hours + kilometres at a card price, so the
+    # per-km formula is not a yardstick for it: comparing the two rejected
+    # every honest package close (an 8h/80km Sedan at ₹2,200 "deviated 90%"
+    # from the ₹1,155 per-km fare). The package snapshot is the quote; the
+    # check applies only to per-kilometre bookings.
+    from app.modules.booking.services.rental_booking import is_package_booking
+
+    if (
+        not is_package_booking(cb.rate_snapshot)
+        and cb.vehicle_category_id
+        and mb.city_id
+        and cb.trip_type
+    ):
         effective = await DefaultPricingService.get_effective_rule(
             db, mb.city_id, cb.vehicle_category_id, cb.trip_type
         )
@@ -1610,6 +1645,7 @@ async def download_invoice_pdf(
         ),
         estimated_amount=float(cb.estimated_amount) if cb.estimated_amount else None,
         final_amount=float(cb.final_amount or 0),
+        night_charge=float(cb.night_charge_amount or 0),
         coupon_discount=coupon_discount,
         advance_paid=advance_paid,
         payment_mode=cb.payment_mode,

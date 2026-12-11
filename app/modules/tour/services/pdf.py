@@ -311,10 +311,6 @@ class _TourDoc:
         left.append(_p(f"<b>{platform_name}</b>", _ps("hn", 14, BRAND_MAIN, bold=True)))
         if business_legal_name:
             left.append(_p(business_legal_name, _ps("bln", 7.5, GREY_600)))
-        if business_gst_number:
-            left.append(
-                _p(f"GSTIN: <b>{business_gst_number}</b>", _ps("gst2", 7.5, GREY_600))
-            )
         if business_registered_address:
             left.append(_p(business_registered_address, _ps("adr", 7, GREY_600)))
 
@@ -630,8 +626,8 @@ def build_tour_advance_receipt_pdf(
     doc.story.append(Spacer(1, 3 * mm))
     doc.story.append(
         _p(
-            "<b>This is an advance receipt, not a tax invoice.</b> The balance is "
-            "payable at trip end, when the tour invoice will be issued.",
+            "<b>This is an advance receipt.</b> The balance is payable at trip "
+            "end, when the tour invoice will be issued.",
             _ps("disc", 8, BRAND_DARK, align=TA_CENTER),
         )
     )
@@ -918,14 +914,7 @@ def build_tour_invoice_pdf(
         doc.story.append(
             _p(f"✉ {contact}", _ps("ct", 7.5, BRAND_MAIN, bold=True, align=TA_CENTER))
         )
-    if business_gst_number:
-        doc.story.append(Spacer(1, 1.5 * mm))
-        doc.story.append(
-            _p(
-                f"Platform GSTIN: <b>{business_gst_number}</b>",
-                _ps("gstf", 7, GREY_600, align=TA_CENTER),
-            )
-        )
+
     return doc.finish()
 
 

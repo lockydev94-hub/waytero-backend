@@ -15,6 +15,7 @@ from app.modules.booking.services.fare import (
     calculate_fare,
     calculate_fare_breakdown,
     is_night_trip,
+    is_return_journey,
     trip_days_from,
 )
 
@@ -650,3 +651,16 @@ def test_unknown_night_charge_type_falls_back_fixed():
     )
     # unknown → FIXED → base 100 + night 200
     assert fare == Decimal("300.00")
+
+
+def test_return_journey_covers_both_legs():
+    # The two ways a customer asks for a return — the ROUND_TRIP product and the
+    # return-to-pickup flag on a local ride or Cab Rent — must agree, because the
+    # trip guard and the quote both double on this answer. Anything else is a
+    # one-way and is priced on a single measured leg.
+    assert is_return_journey("ROUND_TRIP") is True
+    assert is_return_journey("LOCAL", return_to_pickup=True) is True
+    assert is_return_journey("DAILY", return_to_pickup=True) is True
+    assert is_return_journey("LOCAL") is False
+    assert is_return_journey("OUTSTATION") is False
+    assert is_return_journey(None) is False

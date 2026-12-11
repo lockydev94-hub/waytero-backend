@@ -27,13 +27,14 @@
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Iterable, Mapping, Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ValidationException
+from app.modules.booking.services.fare import is_night_trip
 from app.modules.booking.services.rental_rates import (
     RENTAL_TYPES,
     RentalQuote,
@@ -174,6 +175,9 @@ class RentalPackageQuote:
     km: Decimal
     days: int
     returned_after_midnight: bool
+    # The customer's pickup was priced in the card's night window and the
+    # night_charge column on the card was added to the total.
+    night_pickup: bool = False
     # Every package the class sells for this rental type, so the UI can offer
     # the one above and below the automatic pick without a second request.
     package_options: list[dict] = field(default_factory=list)
@@ -381,6 +385,12 @@ async def quote_rental_package(
         )
 
     trip_day = pickup_datetime.date() if pickup_datetime else None
+    # Night duty is a property of the pickup instant. A package has one start
+    # time and no measured end, so it is judged at its start — the same rule the
+    # per-km engine applies when it prices a one-way trip.
+    night_pickup = bool(
+        pickup_datetime and is_night_trip(pickup_datetime, pickup_datetime)
+    )
 
     standard = calculate_rental_fare(
         rows,
@@ -389,6 +399,7 @@ async def quote_rental_package(
         km=km,
         days=days,
         returned_after_midnight=returned_after_midnight,
+        night_pickup=night_pickup,
     )
 
     custom = None
@@ -413,6 +424,7 @@ async def quote_rental_package(
                 km=km,
                 days=days,
                 returned_after_midnight=returned_after_midnight,
+                night_pickup=night_pickup,
             )
         elif custom is not None:
             # Present but not applicable — priced from the card, and said out
@@ -453,6 +465,7 @@ async def quote_rental_package(
         km=Decimal(str(km or 0)),
         days=max(1, int(days or 1)),
         returned_after_midnight=returned_after_midnight,
+        night_pickup=night_pickup,
         package_options=_package_options(class_rows, kind),
         validations=validations,
     )
@@ -590,6 +603,19 @@ def _validations(
             )
         )
 
+    if standard.night_charge > 0:
+        issues.append(
+            ValidationIssue(
+                code="NIGHT_PICKUP",
+                severity="INFO",
+                field="pickup_datetime",
+                message=(
+                    f"Night pickup charge ₹{standard.night_charge} is added, "
+                    "per the rate card."
+                ),
+            )
+        )
+
     if standard.midnight_charge > 0:
         issues.append(
             ValidationIssue(
@@ -684,10 +710,10 @@ def rental_fare_columns(quote: RentalPackageQuote) -> dict[str, Any]:
         "base_fare_amount": _money(q.package_price),
         "distance_charge_amount": _money(q.extra_km_charge),
         "driver_allowance_amount": _money(q.driver_allowance),
-        # Limiting the column name to the line it stores: the midnight return
-        # surcharge is a time-of-day charge, the same bucket as the per-km
-        # engine's night charge, and the snapshot says which one it was.
-        "night_charge_amount": _money(q.midnight_charge),
+        # One column holds every time-of-day surcharge so the invoice reads the
+        # same for both engines: the card's night-pickup charge plus a midnight
+        # return when one applied. The snapshot records them separately.
+        "night_charge_amount": _money(q.night_charge + q.midnight_charge),
         "toll_amount": Decimal("0.00"),
         "waiting_charge_amount": _money(q.extra_hour_charge),
         "rate_snapshot": rental_rate_snapshot(quote),
@@ -716,6 +742,8 @@ def rental_rate_snapshot(quote: RentalPackageQuote) -> dict[str, Any]:
         "requested_hours": str(quote.hours),
         "requested_km": str(quote.km),
         "returned_after_midnight": quote.returned_after_midnight,
+        "night_pickup": quote.night_pickup,
+        "night_pickup_charge": str(_money(app.night_charge)),
         "toll_included": app.toll_included,
         "parking_included": app.parking_included,
         "night_halt_included": app.night_halt_included,
@@ -726,6 +754,80 @@ def rental_rate_snapshot(quote: RentalPackageQuote) -> dict[str, Any]:
         "custom_quote_applied": quote.custom_applied,
         "validations": [v.as_dict() for v in quote.validations],
     }
+
+
+def is_package_booking(rate_snapshot: Any) -> bool:
+    """Was this cab booking sold as a rate-card package?
+
+    Package trips are priced by hours + kilometres agreed up front, so the
+    per-km fare formula is not the yardstick for them: closing one at its own
+    package total looks like a huge deviation to the per-km sanity check and
+    was rejected outright. Callers use this to skip that check instead of
+    comparing two different pricing products.
+    """
+    return (
+        isinstance(rate_snapshot, dict)
+        and str(rate_snapshot.get("mode") or "").upper() == "PACKAGE"
+    )
+
+
+def package_close_amount(
+    rate_snapshot: Any,
+    *,
+    distance_km: Any,
+    started_at: Optional[datetime],
+    ended_at: datetime,
+    paused_seconds: int = 0,
+) -> Optional[Decimal]:
+    """What a package trip bills at close: the sold total plus real extras.
+
+    A package was sold as hours + kilometres at a card price, so closing it with
+    the per-km formula re-prices it as a different product (an 8h/80km Sedan
+    sold at ₹2,055 was being closed at ₹1,210). This keeps the sold figure from
+    `rate_snapshot.applied` and adds only the mileage/hours beyond the package
+    allowance, at the snapshot's own extra rates.
+
+    Returns None for a non-package booking (the caller keeps the per-km path)
+    or when the snapshot has no usable total.
+    """
+    if not is_package_booking(rate_snapshot):
+        return None
+    snapshot = rate_snapshot or {}
+    applied = snapshot.get("applied") or {}
+    try:
+        base_total = Decimal(str(applied.get("total") or 0))
+    except Exception:
+        return None
+    if base_total <= 0:
+        return None
+
+    days = max(1, int(snapshot.get("days") or 1))
+    package_hours = Decimal(str(snapshot.get("package_hours") or 0)) * days
+    package_km = Decimal(str(snapshot.get("package_km") or 0)) * days
+    extra_hour_rate = Decimal(str(applied.get("extra_hour_rate") or 0))
+    extra_km_rate = Decimal(str(applied.get("extra_km_rate") or 0))
+
+    billed_km = max(Decimal("0"), Decimal(str(distance_km or 0)))
+    extra_km = max(Decimal("0"), billed_km - package_km)
+
+    extra_hours = Decimal("0")
+    if started_at is not None:
+        start = started_at
+        if start.tzinfo is None:
+            start = start.replace(tzinfo=timezone.utc)
+        end = ended_at
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        seconds = max(0.0, (end - start).total_seconds() - max(0, paused_seconds))
+        billed_hours = (Decimal(str(seconds)) / Decimal("3600")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        extra_hours = max(Decimal("0"), billed_hours - package_hours)
+
+    total = (
+        base_total + extra_km * extra_km_rate + extra_hours * extra_hour_rate
+    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return total
 
 
 def _quote_side(q: RentalQuote) -> dict[str, str]:
@@ -739,5 +841,6 @@ def _quote_side(q: RentalQuote) -> dict[str, str]:
         "extra_km_charge": str(_money(q.extra_km_charge)),
         "driver_allowance": str(_money(q.driver_allowance)),
         "midnight_charge": str(_money(q.midnight_charge)),
+        "night_charge": str(_money(q.night_charge)),
         "total": str(_money(q.total)),
     }

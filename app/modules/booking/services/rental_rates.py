@@ -81,6 +81,9 @@ class RentalQuote:
     extra_km_charge: Decimal
     driver_allowance: Decimal
     midnight_charge: Decimal
+    # Night-duty surcharge from the card (a night pickup, not a midnight
+    # return). Zero when the pickup was not priced in the night window.
+    night_charge: Decimal
     total: Decimal
     days: int = 1
     toll_included: bool = False
@@ -126,12 +129,17 @@ def calculate_rental_fare(
     km: float = 0,
     days: int = 1,
     returned_after_midnight: bool = False,
+    night_pickup: bool = False,
 ) -> RentalQuote:
     """Price one supplier rental package.
 
     ``rates`` is every active row for one vehicle class (all rental types is
     fine — the right ones are selected here). ``hours``/``km`` are the trip's
     actual duty hours and distance; ``days`` is only read for DAILY.
+
+    ``night_pickup`` applies the card's own night surcharge (``night_charge`` /
+    ``night_charge_type``), the same FIXED / PERCENTAGE / PER_KM vocabulary the
+    per-km engine uses, so a card price is never silently under-quoted at night.
     """
     kind = (rental_type or "").upper()
     if kind not in RENTAL_TYPES:
@@ -186,12 +194,35 @@ def calculate_rental_fare(
     extra_km_charge = _money(extra_km * extra_km_rate)
     package_total = _money(package_price * package_days)
 
+    # Night duty: a flat surcharge, a share of the pre-night subtotal, or a
+    # per-kilometre rate — whichever the card line says. Rounded to paise, the
+    # same way the per-km engine rounds its night charge.
+    night = Decimal("0")
+    if night_pickup:
+        night_value = _decimal(_field(package, "night_charge"))
+        night_type = (_field(package, "night_charge_type") or "FIXED").upper()
+        if night_value > 0:
+            if night_type == "PERCENTAGE":
+                base = (
+                    package_total
+                    + extra_hour_charge
+                    + extra_km_charge
+                    + driver_allowance
+                    + midnight
+                )
+                night = _money(base * night_value / Decimal("100"))
+            elif night_type == "PER_KM":
+                night = _money(night_value * asked_km)
+            else:  # FIXED (default)
+                night = _money(night_value)
+
     total = _money(
         package_total
         + extra_hour_charge
         + extra_km_charge
         + driver_allowance
         + midnight
+        + night
     )
 
     return RentalQuote(
@@ -208,6 +239,7 @@ def calculate_rental_fare(
         extra_km_charge=extra_km_charge,
         driver_allowance=_money(driver_allowance),
         midnight_charge=_money(midnight),
+        night_charge=night,
         total=total,
         days=package_days,
         toll_included=bool(_field(package, "toll_included")),
