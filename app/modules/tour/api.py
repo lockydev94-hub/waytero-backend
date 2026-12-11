@@ -545,6 +545,29 @@ async def _package_payload(
             .order_by(TourPackageMedia.display_order)
         )
     ).all()
+    # Destination chips (migration 0119): the free-text `destination` column
+    # becomes links to the destination pages, so a package earns the place's
+    # search demand instead of only mentioning it.
+    destination_rows = (
+        (
+            await db.execute(
+                text(
+                    """
+                    SELECT d.slug, d.name, d.kind, d.cover_image_url,
+                           d.cover_image_alt, d.summary,
+                           d.distance_from_bhubaneswar_km
+                      FROM destination_tour_packages dtp
+                      JOIN destinations d ON d.id = dtp.destination_id
+                     WHERE dtp.package_id = :pid AND d.is_published
+                     ORDER BY dtp.display_order, d.name
+                    """
+                ),
+                {"pid": package.id},
+            )
+        )
+        .mappings()
+        .all()
+    )
     data = {
         "id": package.id,
         "uuid": str(package.uuid),
@@ -616,6 +639,22 @@ async def _package_payload(
                 "is_primary": x.is_primary,
             }
             for x in media
+        ],
+        "destinations": [
+            {
+                "slug": d["slug"],
+                "name": d["name"],
+                "kind": d["kind"],
+                "cover_image_url": d["cover_image_url"],
+                "cover_image_alt": d["cover_image_alt"] or f"{d['name']} in Odisha",
+                "summary": d["summary"],
+                "distance_from_bhubaneswar_km": (
+                    float(d["distance_from_bhubaneswar_km"])
+                    if d["distance_from_bhubaneswar_km"] is not None
+                    else None
+                ),
+            }
+            for d in destination_rows
         ],
     }
     if not include_private:

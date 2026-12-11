@@ -116,6 +116,71 @@ async def google_distance_km(
     return _quantise(value)
 
 
+async def geocode_place(
+    db: AsyncSession,
+    place: str,
+    *,
+    hint: str | None = None,
+) -> tuple[float, float] | None:
+    """Coordinates for a place name, or None when Maps is not configured.
+
+    Used by the destination auto-fill so an admin types a name once and gets
+    the pin, the distance and the drive time. Public wrapper so callers do not
+    reach into the private geocoder.
+    """
+    api_key = await get_active_google_maps_key(db)
+    if not api_key:
+        return None
+    return await _geocode(api_key, _address(place, hint))
+
+
+async def google_route_info(
+    db: AsyncSession,
+    origin: str,
+    destination: str,
+    *,
+    origin_hint: str | None = None,
+    destination_hint: str | None = None,
+) -> tuple[Decimal, int] | None:
+    """(driving km, minutes) from Distance Matrix, or None on any failure.
+
+    The destination page shows a drive time beside the fare; asking Google for
+    distance and duration in one call keeps the two numbers consistent.
+    """
+    api_key = await get_active_google_maps_key(db)
+    if not api_key:
+        return None
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            r = await client.get(
+                _MATRIX_URL,
+                params={
+                    "origins": _address(origin, origin_hint),
+                    "destinations": _address(destination, destination_hint),
+                    "mode": "driving",
+                    "units": "metric",
+                    "key": api_key,
+                },
+            )
+            data = r.json()
+    except Exception:
+        return None
+    if (data or {}).get("status") != "OK":
+        return None
+    rows = data.get("rows") or []
+    if not rows:
+        return None
+    elements = rows[0].get("elements") or []
+    if not elements or elements[0].get("status") != "OK":
+        return None
+    distance = (elements[0].get("distance") or {}).get("value")
+    duration = (elements[0].get("duration") or {}).get("value")
+    if not isinstance(distance, (int, float)) or distance <= 0:
+        return None
+    minutes = int(round(duration / 60)) if isinstance(duration, (int, float)) else 0
+    return _quantise(distance), minutes
+
+
 async def _geocode(api_key: str, address: str) -> tuple[float, float] | None:
     try:
         async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
